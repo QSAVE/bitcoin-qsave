@@ -2,7 +2,17 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
+#include <coins.h>
+#include <consensus/qsave/pair.h>
+#include <consensus/qsave/profile.h>
+#include <node/qsave_args.h>
 #include <psbt.h>
+#include <script/script.h>
+
+#include <span.h>
+#include <streams.h>
+#include <util/strencodings.h>
 
 #include <boost/test/unit_test.hpp>
 #include <test/util/setup_common.h>
@@ -16,6 +26,23 @@ static PSBTProprietary MakeProprietary(uint64_t subtype, uint8_t key_data, uint8
         .identifier = {'p', 's', 'b', 't'},
         .key = {key_data},
         .value = {value},
+    };
+}
+
+static PSBTProprietary MakeForeignProprietary(uint8_t proprietary_type, uint64_t subtype,
+                                              std::vector<unsigned char> value)
+{
+    const std::vector<unsigned char> identifier{'T', 'E', 'S', 'T'};
+    std::vector<unsigned char> key;
+    VectorWriter writer{key, 0};
+    WriteCompactSize(writer, proprietary_type);
+    writer << identifier;
+    WriteCompactSize(writer, subtype);
+    return PSBTProprietary{
+        .subtype = subtype,
+        .identifier = identifier,
+        .key = std::move(key),
+        .value = std::move(value),
     };
 }
 
@@ -214,6 +241,63 @@ BOOST_AUTO_TEST_CASE(merge_proprietary_fields)
     const auto output_it = left.outputs[0].m_proprietary.find(right_prop);
     BOOST_REQUIRE(output_it != left.outputs[0].m_proprietary.end());
     BOOST_CHECK(output_it->value == right_prop.value);
+}
+
+// QSAVE: the completion gate refuses, by the consensus classifier, a spend of
+// each class that has no factor in the transaction: a key-hash output, a bare
+// multisig output (out of scope under the old gate), a bare script, an unknown
+// witness version, and an input whose spent output is not known. The accepted
+// paths (a recovery entry, a paired proof transaction) need a chain and are in
+// test/functional/wallet_qsave_psbt.py.
+BOOST_FIXTURE_TEST_CASE(qsave_completion_gate_refuses_by_consensus_scope, RegTestingSetup)
+{
+    const node::QSAVEArgs saved{node::GetQSAVEArgs()};
+    node::QSAVEArgs args{saved};
+    args.enabled = true;
+    args.profile_name = "regtest-qsave-default-v01";
+    node::SetQSAVEArgs(args);
+    const std::optional<QSAVE::QSAVEProductionProfile> profile{QSAVE::LoadQSAVEProfile(Params())};
+    node::SetQSAVEArgs(saved);
+    BOOST_REQUIRE(profile.has_value() && profile->loaded);
+    BOOST_REQUIRE(profile->carrier_kind == QSAVE::CarrierKind::PAIRED_PROOF_TX);
+
+    const std::vector<unsigned char> key33(33, 0x02);
+    const std::vector<std::pair<const char*, CScript>> classes{
+        {"p2wpkh", CScript() << OP_0 << std::vector<unsigned char>(20, 0x11)},
+        {"bare multisig", CScript() << OP_1 << key33 << OP_1 << OP_CHECKMULTISIG},
+        {"bare script", CScript() << OP_TRUE},
+        {"witness v2", CScript() << OP_2 << std::vector<unsigned char>(32, 0x22)},
+        {"p2pk", CScript() << key33 << OP_CHECKSIG},
+    };
+    for (const auto& [name, spk] : classes) {
+        CMutableTransaction mtx;
+        mtx.version = 2;
+        mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        mtx.vout.emplace_back(90'000, CScript() << OP_0 << std::vector<unsigned char>(20, 0x33));
+        const CTransaction tx{mtx};
+        std::map<COutPoint, Coin> coins;
+        coins[mtx.vin[0].prevout] = Coin(CTxOut(100'000, spk), 10, false);
+
+        const QSAVECompletionCheck alone = CheckQSAVECompletion(tx, coins, *profile, 200, nullptr);
+        BOOST_CHECK_MESSAGE(!alone.allowed, name);
+        BOOST_CHECK_MESSAGE(alone.reason.find("qsave-recovery-record-missing") != std::string::npos, alone.reason);
+        BOOST_CHECK_MESSAGE(alone.reason.find("Two ways forward") != std::string::npos, alone.reason);
+
+        // A proof transaction that does not pair: the spend has no carrier output.
+        CMutableTransaction proof;
+        proof.version = 2;
+        proof.vin.emplace_back(COutPoint{tx.GetHash(), 0});
+        proof.vout.emplace_back(0, profile->pair->proof_output_script);
+        const CTransaction proof_tx{proof};
+        const QSAVECompletionCheck paired = CheckQSAVECompletion(tx, coins, *profile, 200, &proof_tx);
+        BOOST_CHECK_MESSAGE(!paired.allowed, name);
+        BOOST_CHECK_MESSAGE(paired.reason.find("not the pair") != std::string::npos, paired.reason);
+
+        // The spent output unknown: refused, whatever it was.
+        const QSAVECompletionCheck unknown = CheckQSAVECompletion(tx, {}, *profile, 200, nullptr);
+        BOOST_CHECK(!unknown.allowed);
+        BOOST_CHECK_MESSAGE(unknown.reason.find("is not known") != std::string::npos, unknown.reason);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -1,0 +1,38 @@
+{
+  "description": "Deterministic QD4 regtest vector for the protective-recovery mock adapters. See gen_qd4_vector.py for the spec-faithful vs regtest-mock boundary.",
+  "generator": "contrib/qsave-recovery/gen_qd4_vector.py",
+  "qd4_spec_pin": "ffd6ff75f62c79838678c0a80873ba87d8cc66db7852b68473955df2984a3abb",
+  "regtest_mock": {
+    "authority_commitment": "494d66e53a4ca01f7d589e13136500670f8dc5a031aa309f100e1442d9537fcd",
+    "authority_hash": "7b95da823fb09f1d88063c38bc02b64fcde3eb10557acf20140d3f07ad88700c",
+    "claim_context_hash": "995a7f12867bc8dc1064792e349ecf0a467c013e27a7224f10f432d00cdef435",
+    "destination_script_pub_key": "0014440483ad0b80957fca60b8a03d7d6e087a05a892",
+    "locator_be": "0000000000000001",
+    "nonce": "bf7726e917ebe2589e66eb68ab2327ced64cb8b50cd2b5bd03a0754659519640",
+    "policy_id": "9d4825d1bbc75648d675f1e6fe596fd46bd97fd6701108f74555b95d2188cd4d",
+    "protected_script_pub_key": "0014d6bcef11025ac37cb76cbe4d3bcbad24ba4f6d9c",
+    "qd4_root": "4c92ff45a31ba7bc817797fdd0d000e1526b048240e410369bb1364e75f17b04ebb3257f84235a18a3836c3797a5c7c84d99ed81c2cf06fa49b3fe8a7b1bd3da",
+    "source_control_proof_hash": "622c7106a0e5acb028d8fc63f8c3efc21b458991d3e6ac41583f339ad51a389b",
+    "use_authorization": "75632f77bd45c2f70121e935176013c130be92a20ca77963394daf4a3d8d3c01"
+  },
+  "spec_faithful": {
+    "asset_descriptor_cbor": "a80067626974636f696e0103020203000400050006560014d6bcef11025ac37cb76cbe4d3bcbad24ba4f6d9c0700",
+    "asset_hash": "d291398fc553a6fa6e3088eb3af9c029e73c83b41611eab6a5b2dce15e3b075d",
+    "authority_secret": "8d661249eaa0981e863a6533608b6b4c2b3d4449bfa0e5f14f96352825bc3f59",
+    "checksum": "ec8e7553",
+    "commitment_blind": "bd54d851aeec46933c73eec242bcd4308dee2f50d26c968d6998dd20f79f55dc",
+    "commitment_root": "a6d3a47c74c8e7e001c29bdc1f9e54be3107c2d668b6e298d14c221539255b66",
+    "header_core": "51443401410301010000000000000001",
+    "leaf_body_hash": "e5aefc16b7e7ca5ab0ad6e37d950e07e0977cb3466ae4a70bbd67c63e52f070f",
+    "leaf_context": "586e4d07fc1cfe495a416b0705abd0a8c5795122acc49856d71425529d2d0de3",
+    "leaf_hash": "a6d3a47c74c8e7e001c29bdc1f9e54be3107c2d668b6e298d14c221539255b66",
+    "leaf_index": 0,
+    "record_bytes": "51443401410301010000000000000001a6d3a47c74c8e7e001c29bdc1f9e54be3107c2d668b6e298d14c221539255b668218cd36a4d9331cc8c72035988d421fec8e7553",
+    "record_hash": "095bdc13a9dd1918de558f29a33f6ebcc6b85307d2163b0995ab044099e5c9c1",
+    "scan_key": "656fb3d11d889cf68136ff02ff3954d5269914d14af98ee99af5382dde782f3a",
+    "scan_tag": "8218cd36a4d9331cc8c72035988d421f",
+    "source_aux": "e951596c585585f8f91c8fe801541712968f97cd6892d10e1cf8a3f8a43732cd",
+    "use_authorization_message": "330bf7080594411727e6c03544cc29e81a6e4528bdbcb25ee055aa036f5bb6b8",
+    "use_context_cbor": "a60000015820095bdc13a9dd1918de558f29a33f6ebcc6b85307d2163b0995ab044099e5c9c1025820d291398fc553a6fa6e3088eb3af9c029e73c83b41611eab6a5b2dce15e3b075d03560014440483ad0b80957fca60b8a03d7d6e087a05a892045820bf7726e917ebe2589e66eb68ab2327ced64cb8b50cd2b5bd03a07546595196400558209d4825d1bbc75648d675f1e6fe596fd46bd97fd6701108f74555b95d2188cd4d"
+  }
+}

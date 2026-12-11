@@ -138,6 +138,15 @@ add_executable(fuzz
   validation_load_mempool.cpp
   vecdeque.cpp
   versionbits.cpp
+  # QSAVE: fuzz targets for the QSAVE carrier/bundle/message parsers
+  qsave_bundle.cpp
+  qsave_carrier.cpp
+  qsave_message.cpp
+  qsave_pair.cpp
+  # QSAVE protective recovery
+  qsave_recovery_record.cpp
+  qsave_recovery_carrier.cpp
+  qsave_recovery_template.cpp
 )
 
 add_windows_application_manifest(fuzz)

@@ -1,0 +1,308 @@
+{
+  "activation_id": "1375f5649e3ce5327efcaa5871523ea61af821f8098b5ba511681af11cef78f3",
+  "canonical_encoding_length": 539,
+  "classical_groups": {
+    "keys": {
+      "recovery-pool": [
+        {
+          "attempt": 0,
+          "index": 0,
+          "pubkey33": "03fccd9f6066005ebd3622f7ecac108cde530868c481c1661cc29082fb9271b6b8",
+          "scalar": "be6e1461dbaf914b135b96c4026e13dd5a1f74edb79091b60d86183ae8b95df6"
+        },
+        {
+          "attempt": 0,
+          "index": 1,
+          "pubkey33": "02128d99e53b8224354309833938c64d247005a51cde1413aec952687fa29f1960",
+          "scalar": "e4c6f2dbc3a71c6a85c81a90e824d2dbe530bd1cf35233928054ad64e9290578"
+        },
+        {
+          "attempt": 0,
+          "index": 2,
+          "pubkey33": "0307f1a4686dcbd12d072eca8cdf610e98b4c42ef2bd024b1152bee08980361ff2",
+          "scalar": "bc58746815a1fdd2562cd4061680150218a0a61d4547b000beaf1ef840c56122"
+        },
+        {
+          "attempt": 0,
+          "index": 3,
+          "pubkey33": "022b7bae0467186dbf7f197b9861a250ec14c2e762f339a28301b9a38b56f1b799",
+          "scalar": "5fde75e1387d5b3a196befefeff33a131e65e8f5cb5a13140e9927322ff9fd7d"
+        },
+        {
+          "attempt": 0,
+          "index": 4,
+          "pubkey33": "03b1485f17f9fe4be507725bd5a4095ac954742acaeb914b8a049644d5c79ac707",
+          "scalar": "c7ac6a41e938ef98277746e779a3bb85faa4a989b042a1dc6e3c64f3af90b335"
+        }
+      ],
+      "supervisor-pool": [
+        {
+          "attempt": 0,
+          "index": 0,
+          "pubkey33": "03a71dee7fc882d426cbcd3a1cecbc599a00ad46adffd3769a8c707f3e92745935",
+          "scalar": "60d6498789f1da7ae2547bfc75b3ff3b2665487022c0d368fe7165b0cc2eb55a"
+        },
+        {
+          "attempt": 0,
+          "index": 1,
+          "pubkey33": "034a5a66ee34d2c487b9a33910c3cba2a17c2c65fdfb68ba0c1a7f4a1504cb9db5",
+          "scalar": "8b5f4eb2ba577bdc5e157cd9c6a58b5071d35608fc7c7e5e9b55deadcaef7b7e"
+        },
+        {
+          "attempt": 0,
+          "index": 2,
+          "pubkey33": "03a10c878be8f25ab24bc45ed646cebeaa8e0dd9d9071f9a8fd12a73283977f274",
+          "scalar": "bdd4251ea0bee0fdd75a6d4459e3f55c2c1d88bd7700b010155146e9ba42e452"
+        },
+        {
+          "attempt": 0,
+          "index": 3,
+          "pubkey33": "02ddc27604056f8b46c933bd1d5758ee241a29b95fea545f8864f57f77f140adc7",
+          "scalar": "b65eaf1f0ccf39d20b02928ca8c17e2e726651eb7c177553b9cb72f6d0199a48"
+        },
+        {
+          "attempt": 0,
+          "index": 4,
+          "pubkey33": "023e9a0349fda37b36df071f5e6c7460d6e24fe2dab8170e3e28bf093ff7c6df57",
+          "scalar": "b28a9cc4b83dd551572b67cefa05152b6ff86c179eae4fbc12961e93d36a29b5"
+        }
+      ]
+    },
+    "threshold_per_group": 3
+  },
+  "cost_table": {
+    "max_verify_cost_per_block": 80000000,
+    "max_verify_cost_per_tx": 4000000,
+    "rows": [
+      {
+        "aggregation_mode": 0,
+        "fixed_cost": 0,
+        "per_claim_cost": 3894,
+        "proof_shape_id": "ff0db5415de5ad08891d6535a05a8398d8bf0a051336d82f453aaea4c36ae41a",
+        "ranges": [
+          {
+            "first_claim_count": 1,
+            "last_claim_count": 100,
+            "surcharge": 0
+          }
+        ],
+        "verifier_id": "fc2d72350c81b9a663930b34e35cb9e67d72c8ced097bcba438dffb7738e1785"
+      },
+      {
+        "aggregation_mode": 1,
+        "fixed_cost": 0,
+        "per_claim_cost": 3894,
+        "proof_shape_id": "ff0db5415de5ad08891d6535a05a8398d8bf0a051336d82f453aaea4c36ae41a",
+        "ranges": [
+          {
+            "first_claim_count": 1,
+            "last_claim_count": 100,
+            "surcharge": 0
+          }
+        ],
+        "verifier_id": "fc2d72350c81b9a663930b34e35cb9e67d72c8ced097bcba438dffb7738e1785"
+      }
+    ]
+  },
+  "deployment_profile": {
+    "automatic_factor_registry_hash": "11f069f953c90300fcb95720652f73c33d4d79942dd98121a312d930ce249f51",
+    "canonical_encoding_length": 319,
+    "carrier_format_id": "1f417685368610492f2fbe7d810b2cff34849b739f02a4fa76670c75a8f73405",
+    "consensus_cost_table_id": "d54d9237c4a1e3b85f67a582a5942ca90c5202726f0584999a4463db854b2f97",
+    "deployment_profile_hash": "cdfe0f3673be644550c76ad9e787501f74d758dc2719480c0aac1e3593c79838",
+    "enforcement_height": 100,
+    "mandatory_factor_policy_hash": "1ac5451c406794e857fee050728be3d66d600315ef5b804388f175758f95145c",
+    "maximum_recovery_absolute_fee": 100000,
+    "maximum_recovery_fee_rate": 2000,
+    "optional_height": 1,
+    "post_quantum_native_registry_entries": 0,
+    "post_quantum_native_registry_hash": "0a36b7506e1364e3a4ee947aa3d86a2f06c52387d79618da81ba67862ef1dd92",
+    "profile_version": 1,
+    "recovery_profile_hash": "3ed009741dcdfbb75efc544362bb0d7560023b457aeffd4f3f8b9426b17b5a44",
+    "scope_mode": "UNIVERSAL_UNMIGRATED",
+    "test_vector_suite_id": "186ebfff91b59869799fbec4117dfdad94b71b2c4ec3e479614edf9580979013",
+    "watermark_cutoff_height": 50
+  },
+  "derivation_note": "TaggedHash(tag,msg)=SHA256(SHA256(tag)||SHA256(tag)||msg), wire order; group-key recipe in derive_group_key(); every value below is regtest-only and TBD in the BIPs (not mainnet-ready).",
+  "entry_record_cost": 500,
+  "generator": "contrib/qsave-recovery/gen_profile_pins.py",
+  "governance_release_cost": 4000,
+  "max_release_items_per_tx": 32,
+  "maximum_recovery_absolute_fee_sats": 100000,
+  "maximum_recovery_fee_rate_sats_per_kwu": 2000,
+  "native_double": {
+    "leaf": "515341564520756e69742d74657374206e6174697665206c656166207631",
+    "script_pub_key": "522086dbe686437ff2c7ab1ed793c7670355bb09c4d15adda3d9de0592efb6ff205d"
+  },
+  "native_registry": [],
+  "native_variant": {
+    "deployment_profile": {
+      "automatic_factor_registry_hash": "11f069f953c90300fcb95720652f73c33d4d79942dd98121a312d930ce249f51",
+      "canonical_encoding_length": 319,
+      "carrier_format_id": "1f417685368610492f2fbe7d810b2cff34849b739f02a4fa76670c75a8f73405",
+      "consensus_cost_table_id": "d54d9237c4a1e3b85f67a582a5942ca90c5202726f0584999a4463db854b2f97",
+      "deployment_profile_hash": "01cbf387b9788008c89eee2547803ac90f5ae5c5eacc3506d2d362680d0cac3c",
+      "enforcement_height": 100,
+      "mandatory_factor_policy_hash": "1ac5451c406794e857fee050728be3d66d600315ef5b804388f175758f95145c",
+      "maximum_recovery_absolute_fee": 100000,
+      "maximum_recovery_fee_rate": 2000,
+      "optional_height": 1,
+      "post_quantum_native_registry_entries": 1,
+      "post_quantum_native_registry_hash": "599d76c6333c3556c43f49653e4f3083d9f02b033bcfe6881a70c0073bf751f6",
+      "profile_version": 1,
+      "recovery_profile_hash": "928967b5c537e656ba47e3ba441c520a1242c9f65b65186d38b43e654c54cfef",
+      "scope_mode": "UNIVERSAL_UNMIGRATED",
+      "test_vector_suite_id": "186ebfff91b59869799fbec4117dfdad94b71b2c4ec3e479614edf9580979013",
+      "watermark_cutoff_height": 50
+    },
+    "native_registry": [
+      {
+        "activation_id": "1375f5649e3ce5327efcaa5871523ea61af821f8098b5ba511681af11cef78f3",
+        "authorization_statement_hash": "2c3e67a4be02563e2cb1c601de48c47dc986d599feff781e586bff6d318b5e35",
+        "canonical_encoding_id": "7fbe88006fdf21fd45c8e3e5958f87fce40f4127f0969b3f1bd67960b20ab3b3",
+        "cost_table_id": "0740c283e8b5834a469a4288d862896286fa01bcf5e6c489d08dc39d5600801a",
+        "native_path_id": "59b11ed012e98d4cd94b10e6f86781692a97deef617b56e0a80bd44858a1f0ca",
+        "native_path_version": 1,
+        "output_and_executed_path_rule_hash": "354368d7fded6a6715c9a1b45ad9fcfffd14e8a47084d7cb0ba3d568bee46d2d",
+        "test_vector_suite_id": "49c79d97aed2327241e475ddd0b604d09f8b48f536233609445a2966c0e902e2",
+        "transaction_message_id": "02a455f3a580ace350aaefbf80e96880cf9d952ee7f55059ed29ebfeb07abc1b",
+        "verifier_id": "810315f9d0c530a52d449fa51f73bc705e2a8dd742e21aae56f3cb48b1ab964e",
+        "verifier_program_hash": "5aec09f1b24513a2e524aad9752227bee46f140699f95b1d09e0fd2fbc047951"
+      }
+    ],
+    "recovery_profile_hash": "928967b5c537e656ba47e3ba441c520a1242c9f65b65186d38b43e654c54cfef"
+  },
+  "network_id": "f286e31372248efbf200dd5088f0bccde9a348576c9b975dc65b92efc127b871",
+  "policy_table": [
+    {
+      "challenge_blocks": 144,
+      "evidence_class": 0,
+      "provisional_release_bps": 0,
+      "reserve_blocks": 288,
+      "reserve_bps": 10000
+    },
+    {
+      "challenge_blocks": 72,
+      "evidence_class": 1,
+      "provisional_release_bps": 2500,
+      "reserve_blocks": 144,
+      "reserve_bps": 7500
+    },
+    {
+      "challenge_blocks": 36,
+      "evidence_class": 2,
+      "provisional_release_bps": 7500,
+      "reserve_blocks": 72,
+      "reserve_bps": 2500
+    },
+    {
+      "challenge_blocks": 18,
+      "evidence_class": 3,
+      "provisional_release_bps": 9000,
+      "reserve_blocks": 36,
+      "reserve_bps": 1000
+    }
+  ],
+  "policy_table_note": "Example regtest values; the BIP's actuarial schedule is TBD (bip-qsave-protective-recovery \u00a7Actuarial recovery schedule). basis points: provisional+reserve+cost margin sum to 10000 per class.",
+  "pool_control": {
+    "encoding": "51535043012f0001030114010001020101011451534156452d504f4f4c2d534c484453412d763101000000002000b01e0000360f000002030503fccd9f6066005ebd3622f7ecac108cde530868c481c1661cc29082fb9271b6b82b86f634fdbe8934e32960f4fd9b9902889b94a7d08b4c1bc3ba5a058d562d0102128d99e53b8224354309833938c64d247005a51cde1413aec952687fa29f19609af208a119bd6d9d64b721da1781cfd28052a2a25a1e92721af8f01c5e90f5500307f1a4686dcbd12d072eca8cdf610e98b4c42ef2bd024b1152bee08980361ff2825d463f6254f1fc12e7876730e739b82ba1a6b425b96c10b8a22f6d281ec069022b7bae0467186dbf7f197b9861a250ec14c2e762f339a28301b9a38b56f1b799fc6f0142d4dbef2281a15eacd893a0d37c7517098d5c71c93f4e2383f24697ee03b1485f17f9fe4be507725bd5a4095ac954742acaeb914b8a049644d5c79ac7076f1b1c9e3b126b9565a176de6cce2c30e2746d902b2556ffc1a0fd79e7ab1662030503a71dee7fc882d426cbcd3a1cecbc599a00ad46adffd3769a8c707f3e92745935651abb53c1052ad59f6d9755850c7043db2e0ee32a0f203d4f06bd6e26494ffe034a5a66ee34d2c487b9a33910c3cba2a17c2c65fdfb68ba0c1a7f4a1504cb9db55b47397853772db1a9e8036d208f782519797d77f4445daf1c7cad685ce331a103a10c878be8f25ab24bc45ed646cebeaa8e0dd9d9071f9a8fd12a73283977f274dd43ba7e3f91fe70fb82a09426af5e3283a9c492919b0b23cfc801ac68aa1bf902ddc27604056f8b46c933bd1d5758ee241a29b95fea545f8864f57f77f140adc72f8e6c27650e143d3f63de2a449ab20260b8fd112b9d13f3c53e79c7c461ea17023e9a0349fda37b36df071f5e6c7460d6e24fe2dab8170e3e28bf093ff7c6df570c149cea9ff74dc8baa596793d21a20bb824f210a8313c4f13368e37d3cbe5bf0102000100000000000000000000000000000000000000000000000000000000000000000000",
+    "levels": [
+      {
+        "delay_blocks": 0,
+        "groups": [
+          0,
+          1
+        ]
+      }
+    ],
+    "note": "The pool's control structure as profile data (src/consensus/qsave/recovery/pool.h). Every value is a test value. SLH-DSA-SHA2-128s is a test choice.",
+    "pool_control_hash": "d38362d803497e085382c99037c2b82627e09ffc7d6bd847785d01ae975a60e8",
+    "pq_entry_encoding": "01030114010001020101011451534156452d504f4f4c2d534c484453412d763101000000002000b01e0000360f0000",
+    "pq_key_hashes": {
+      "recovery-pool": [
+        "2b86f634fdbe8934e32960f4fd9b9902889b94a7d08b4c1bc3ba5a058d562d01",
+        "9af208a119bd6d9d64b721da1781cfd28052a2a25a1e92721af8f01c5e90f550",
+        "825d463f6254f1fc12e7876730e739b82ba1a6b425b96c10b8a22f6d281ec069",
+        "fc6f0142d4dbef2281a15eacd893a0d37c7517098d5c71c93f4e2383f24697ee",
+        "6f1b1c9e3b126b9565a176de6cce2c30e2746d902b2556ffc1a0fd79e7ab1662"
+      ],
+      "supervisor-pool": [
+        "651abb53c1052ad59f6d9755850c7043db2e0ee32a0f203d4f06bd6e26494ffe",
+        "5b47397853772db1a9e8036d208f782519797d77f4445daf1c7cad685ce331a1",
+        "dd43ba7e3f91fe70fb82a09426af5e3283a9c492919b0b23cfc801ac68aa1bf9",
+        "2f8e6c27650e143d3f63de2a449ab20260b8fd112b9d13f3c53e79c7c461ea17",
+        "0c149cea9ff74dc8baa596793d21a20bb824f210a8313c4f13368e37d3cbe5bf"
+      ]
+    },
+    "veto_holders": 0
+  },
+  "pq_quorum_verifier_id": "9f2970a3d56a6d1723c9ac7fb039a3b22bed0562a65fa4f0422ca61f682f2a57",
+  "profile_name": "regtest-recovery-v01",
+  "rapid_recovery_delay_blocks": 0,
+  "rapid_recovery_delay_blocks_test_variant": 3,
+  "recovery_magic": "8328bb4c8d016add450f6b4484db9c8c",
+  "recovery_policy_id": "6a6dc8035a7bf602bce3868ae3a366287c93c0a7a82566d3bc614793bd0c1b39",
+  "recovery_profile_hash": "3ed009741dcdfbb75efc544362bb0d7560023b457aeffd4f3f8b9426b17b5a44",
+  "recovery_profile_id": "3a27bca27438be96fb7c4d664e122b48a20c10e91204f9d3495baafffda3ae87",
+  "registered_lane": {
+    "aggregation_modes": [
+      0,
+      1
+    ],
+    "auth_modes": [
+      0
+    ],
+    "layout_hd_wallet_root_id": "45ae00fe69dede2883177fb2c8628297e46dba95b819f4cc6a56ce4f25ce05b2",
+    "per_claim_cost": 3894,
+    "proof_public_input_layout_hash": "cac7f54cb79e3f78b91b111ec1f31f84688cbd57f9e4d518e28d73d109b14fc8",
+    "proof_shape_id": "ff0db5415de5ad08891d6535a05a8398d8bf0a051336d82f453aaea4c36ae41a",
+    "proof_system_id": 8,
+    "registry_hash": "2e7305b5c4036747c7a45a29aa476ef87f6794ef51623fcff4f98e4baa58ad70",
+    "verifier_id": "fc2d72350c81b9a663930b34e35cb9e67d72c8ced097bcba438dffb7738e1785",
+    "verifier_program_hash": "c77903960915d2e43a78e1708413a2b6b0c3548771e8271a7b968c7302ee9d15"
+  },
+  "registry": {
+    "artifact": "515352470103320000000101010106000000012c000103011401000101050101115144342d5349472d534c484453412d763101000000002000b01e0000360f0000",
+    "entry_encoding": "0103011401000101050101115144342d5349472d534c484453412d763101000000002000b01e0000360f0000",
+    "registry_hash": "2e7305b5c4036747c7a45a29aa476ef87f6794ef51623fcff4f98e4baa58ad70",
+    "watermark_cutoff_height": 50
+  },
+  "registry_hashes": {
+    "automatic_factor_registry_hash": "11f069f953c90300fcb95720652f73c33d4d79942dd98121a312d930ce249f51",
+    "conditional_profile_hash": "cdfe0f3673be644550c76ad9e787501f74d758dc2719480c0aac1e3593c79838",
+    "post_quantum_native_registry_hash": "0a36b7506e1364e3a4ee947aa3d86a2f06c52387d79618da81ba67862ef1dd92"
+  },
+  "release_proof_cost_per_item": 2000,
+  "route_rule_ids": {
+    "1": "1747396cbb6993fe356c0124df60a184d938d061c9dff263153270761289689d",
+    "2": "abab4a66420de8324fcf33b0848f976da8f823a5cd3539739da2f2ba6111d352"
+  },
+  "route_verifier_ids": {
+    "1": "94fc23490ef178b3e86e083e262b84b082079afdc7d93e01ea98c081d16b148f",
+    "2": "a7dbbf3906ef4888faad9fcbdc3ea1cb2044f148993c92d19f227aa4ca2bbdd0"
+  },
+  "routes": [
+    {
+      "enabled": true,
+      "route_number": 1,
+      "route_rule_id": "1747396cbb6993fe356c0124df60a184d938d061c9dff263153270761289689d",
+      "verifier_id": "94fc23490ef178b3e86e083e262b84b082079afdc7d93e01ea98c081d16b148f"
+    },
+    {
+      "enabled": true,
+      "route_number": 2,
+      "route_rule_id": "abab4a66420de8324fcf33b0848f976da8f823a5cd3539739da2f2ba6111d352",
+      "verifier_id": "a7dbbf3906ef4888faad9fcbdc3ea1cb2044f148993c92d19f227aa4ca2bbdd0"
+    }
+  ],
+  "script_classes_without_factor_path": [
+    0,
+    2,
+    4,
+    6,
+    7,
+    9,
+    10,
+    12
+  ]
+}

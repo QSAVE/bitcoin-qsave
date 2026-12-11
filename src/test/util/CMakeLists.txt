@@ -10,6 +10,22 @@ add_library(test_util STATIC EXCLUDE_FROM_ALL
   logging.cpp
   mining.cpp
   net.cpp
+  qsave_recovery_doubles.cpp
+  qsave_route1_double.cpp
+  # QSAVE: the staged-proof segment files. The
+  # unified verifier does not use them; they are compiled here, for their own
+  # unit suites, and into no library of the node.
+  qsave_a4c2_verifier.cpp
+  qsave_a4d_chain_verifier.cpp
+  qsave_ckd_air.cpp
+  qsave_commit_air.cpp
+  qsave_cseed.cpp
+  qsave_cseed_air.cpp
+  qsave_hkdf_air.cpp
+  qsave_leaf_binding.cpp
+  qsave_qd4_verifier.cpp
+  qsave_seed_stark.cpp
+  qsave_seedproof_scaffold.cpp
   random.cpp
   script.cpp
   setup_common.cpp
