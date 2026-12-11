@@ -305,6 +305,9 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   rpc/net.cpp
   rpc/node.cpp
   rpc/output_script.cpp
+  # QSAVE: new RPC surface.
+  rpc/qsave.cpp
+  rpc/qsave_recovery.cpp # QSAVE protective recovery test-builder RPCs
   rpc/rawtransaction.cpp
   rpc/server.cpp
   rpc/server_util.cpp

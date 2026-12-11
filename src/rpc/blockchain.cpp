@@ -14,6 +14,7 @@
 #include <common/args.h>
 #include <consensus/amount.h>
 #include <consensus/params.h>
+#include <consensus/qsave/profile.h> // QSAVE: LoadQSAVEProfile (snapshot refusal)
 #include <consensus/validation.h>
 #include <core_io.h>
 #include <deploymentinfo.h>
@@ -1516,6 +1517,11 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const ChainstateManager& 
     SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_CSV);
     SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_SEGWIT);
     SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_TESTDUMMY);
+    // QSAVE: report the QSAVE BIP9 deployment. SoftForkDescPushBack
+    // is a no-op unless DeploymentEnabled (NEVER_ACTIVE chains emit nothing),
+    // so this is safe on production chains until the activation proposal pins
+    // start/timeout values.
+    SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_QSAVE);
     return softforks;
 }
 } // anon namespace
@@ -3526,6 +3532,14 @@ static RPCMethod loadtxoutset()
 {
     NodeContext& node = EnsureAnyNodeContext(request.context);
     ChainstateManager& chainman = EnsureChainman(node);
+
+    // QSAVE: refuse a snapshot while a QSAVE
+    // profile is loaded. A snapshot carries the unspent outputs only; the
+    // registered route's anchor index is built from blocks and is not in it.
+    if (QSAVE::LoadQSAVEProfile(chainman.GetParams()).has_value()) {
+        throw JSONRPCError(RPC_MISC_ERROR, "QSAVE: snapshots are refused while a QSAVE profile is loaded (the snapshot format does not carry QSAVE chain state). Start the node with -qsave=off to load a snapshot.");
+    }
+
     const fs::path path{AbsPathForConfigVal(EnsureArgsman(node), fs::u8path(self.Arg<std::string_view>("path")))};
 
     FILE* file{fsbridge::fopen(path, "rb")};

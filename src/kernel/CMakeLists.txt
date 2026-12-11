@@ -62,6 +62,7 @@ add_library(bitcoinkernel
   ../consensus/qsave/verify.cpp
   # QSAVE protective recovery: the
   # consensus surface mirrored into the kernel. No placeholder or test
+  # verifier is compiled here; rpc/qsave_recovery.cpp stays out.
   ../consensus/qsave/recovery/record.cpp
   ../consensus/qsave/recovery/pool.cpp # QSAVE: the recovery pool control structure as profile data (PROVISIONAL; not final)
   ../consensus/qsave/recovery/pool_state.cpp # QSAVE: pool state kept with the UTXO set (not final; behind switches)

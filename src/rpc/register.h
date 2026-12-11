@@ -15,6 +15,13 @@ void RegisterBlockchainRPCCommands(CRPCTable &tableRPC);
 void RegisterFeeRPCCommands(CRPCTable&);
 void RegisterMempoolRPCCommands(CRPCTable&);
 void RegisterMiningRPCCommands(CRPCTable &tableRPC);
+// QSAVE: new RPC surface (getqsaveinfo / getqsaveutxostatus / decodeqsavebundle
+// / verifyqsavebundle); see src/rpc/qsave.cpp.
+void RegisterQSAVERPCCommands(CRPCTable&);
+// QSAVE protective recovery: the regtest-only producer RPC
+// (createqsaverecovery); see src/rpc/qsave_recovery.cpp
+//.
+void RegisterQSAVERecoveryRPCCommands(CRPCTable&);
 void RegisterNodeRPCCommands(CRPCTable&);
 void RegisterNetRPCCommands(CRPCTable&);
 void RegisterOutputScriptRPCCommands(CRPCTable&);
@@ -29,6 +36,9 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t)
     RegisterFeeRPCCommands(t);
     RegisterMempoolRPCCommands(t);
     RegisterMiningRPCCommands(t);
+    // QSAVE: register the QSAVE RPC table.
+    RegisterQSAVERPCCommands(t);
+    RegisterQSAVERecoveryRPCCommands(t); // QSAVE protective recovery
     RegisterNodeRPCCommands(t);
     RegisterNetRPCCommands(t);
     RegisterOutputScriptRPCCommands(t);

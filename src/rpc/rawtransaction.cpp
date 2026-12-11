@@ -7,6 +7,8 @@
 #include <chain.h>
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/params.h>
+#include <consensus/qsave/profile.h> // QSAVE: LoadQSAVEProfile for the finalize gate
 #include <consensus/validation.h>
 #include <core_io.h>
 #include <index/txindex.h>
@@ -39,6 +41,7 @@
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <util/vector.h>
+#include <node/qsave_activation.h> // QSAVE
 #include <validation.h>
 #include <validationinterface.h>
 
@@ -1639,6 +1642,51 @@ static RPCMethod combinepsbt()
     };
 }
 
+//! QSAVE: the completion gate (psbt.h CheckQSAVECompletion) of the node's PSBT
+//! RPCs that hand out a network transaction. Once the mandatory stage applies
+//! to the next block, a completed transaction is handed out only if the rule
+//! in force accepts it on its own (no input in scope, or a valid entry to
+//! protective recovery) or the caller gives its paired proof transaction.
+//! With no profile loaded the gate does nothing. Throws RPC_VERIFY_REJECTED
+//! with the gate's message.
+static void QSAVECompletionGate(const std::any& context, const PartiallySignedTransaction& psbtx,
+                                const CMutableTransaction& mtx, const UniValue& proof_tx_param)
+{
+    NodeContext& node = EnsureAnyNodeContext(context);
+    const ChainstateManager& chainman = EnsureChainman(node);
+    const std::optional<QSAVE::QSAVEProductionProfile> profile =
+        QSAVE::LoadQSAVEProfile(chainman.GetParams());
+    bool qsave_mandatory_active = false;
+    int next_height = 0;
+    if (profile.has_value() && profile->loaded) {
+        // QSAVE: the one stage gate, for the block after the tip.
+        LOCK(cs_main);
+        qsave_mandatory_active = QSAVEActivationAfter(chainman.ActiveChain().Tip(), chainman).stage.mandatory_active;
+        next_height = chainman.ActiveChain().Height() + 1;
+    }
+    if (!qsave_mandatory_active) return;
+    std::optional<CTransaction> proof_tx;
+    if (!proof_tx_param.isNull()) {
+        CMutableTransaction proof_mtx;
+        if (!DecodeHexTx(proof_mtx, proof_tx_param.get_str())) {
+            throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "proof_tx decode failed");
+        }
+        proof_tx.emplace(proof_mtx);
+    }
+    // The PSBT's own spent outputs, replaced by the node's coin (its
+    // height and coinbase flag) wherever the node has it.
+    std::map<COutPoint, Coin> coins = QSAVECoinsFromPSBT(psbtx, next_height);
+    std::map<COutPoint, Coin> known;
+    for (const CTxIn& txin : mtx.vin) known[txin.prevout];
+    FindCoins(node, known);
+    for (auto& [outpoint, coin] : known) {
+        if (!coin.IsSpent()) coins[outpoint] = std::move(coin);
+    }
+    const QSAVECompletionCheck check =
+        CheckQSAVECompletion(CTransaction{mtx}, coins, *profile, next_height, proof_tx ? &*proof_tx : nullptr);
+    if (!check.allowed) throw JSONRPCError(RPC_VERIFY_REJECTED, check.reason);
+}
+
 static RPCMethod finalizepsbt()
 {
     return RPCMethod{"finalizepsbt",
@@ -1649,7 +1697,12 @@ static RPCMethod finalizepsbt()
                 {
                     {"psbt", RPCArg::Type::STR, RPCArg::Optional::NO, "A base64 string of a PSBT"},
                     {"extract", RPCArg::Type::BOOL, RPCArg::Default{true}, "If true and the transaction is complete,\n"
-            "                             extract and return the complete transaction in normal network serialization instead of the PSBT."},
+            "                             extract and return the complete transaction in normal network serialization instead of the PSBT.\n"
+            "                             QSAVE: once the mandatory stage applies to the next block, a transaction is extracted only if the rule\n"
+            "                             in force accepts it on its own or proof_tx is given; with extract=false the finalized PSBT is returned unchecked."},
+                    {"proof_tx", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "QSAVE: the paired proof transaction of this spend (hex), the one that carries its second factor.\n"
+            "       Only read when extract is true and the mandatory stage applies to the next block. It is checked for shape and for\n"
+            "       spending this transaction's carrier output; the factor in it is not verified here."},
                 },
                 RPCResult{
                     RPCResult::Type::OBJ, "", "",
@@ -1675,6 +1728,13 @@ static RPCMethod finalizepsbt()
 
     CMutableTransaction mtx;
     bool complete = FinalizeAndExtractPSBT(psbtx, mtx);
+
+    // QSAVE: the completion gate (QSAVECompletionGate above). It stands where
+    // a transaction is handed out: with extract=false the finalized PSBT is
+    // returned for inspection and no transaction leaves.
+    if (complete && extract) {
+        QSAVECompletionGate(request.context, psbtx, mtx, request.params[2]);
+    }
 
     UniValue result(UniValue::VOBJ);
     DataStream ssTx{};
@@ -2148,6 +2208,10 @@ RPCMethod descriptorprocesspsbt()
         CMutableTransaction mtx;
         PartiallySignedTransaction psbtx_copy = psbtx;
         CHECK_NONFATAL(FinalizeAndExtractPSBT(psbtx_copy, mtx));
+        // QSAVE: the completion gate. This RPC takes no proof transaction; a
+        // spend that needs one is finalized with finalizepsbt (extract=false
+        // to inspect it, proof_tx to extract it).
+        QSAVECompletionGate(request.context, psbtx, mtx, UniValue{});
         DataStream ssTx_final;
         ssTx_final << TX_WITH_WITNESS(mtx);
         result.pushKV("hex", HexStr(ssTx_final));

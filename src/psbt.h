@@ -19,8 +19,14 @@
 #include <uint256.h>
 #include <util/result.h>
 
+#include <map>
 #include <optional>
 #include <bitset>
+
+class Coin;
+namespace QSAVE {
+struct QSAVEProductionProfile;
+} // namespace QSAVE
 
 namespace node {
 enum class TransactionError;
@@ -1265,6 +1271,7 @@ public:
     std::optional<uint32_t> ComputeTimeLock() const;
     std::optional<CMutableTransaction> GetUnsignedTx() const;
     std::optional<Txid> GetUniqueID() const;
+
     explicit PartiallySignedTransaction(const CMutableTransaction& tx, uint32_t version = 2);
 
     template <typename Stream>
@@ -1667,6 +1674,49 @@ void UpdatePSBTOutput(const SigningProvider& provider, PartiallySignedTransactio
  * return True if the PSBT is now complete, false otherwise
  */
 bool FinalizePSBT(PartiallySignedTransaction& psbtx);
+
+//! The answer of CheckQSAVECompletion; `reason` is set when it is refused.
+struct QSAVECompletionCheck {
+    bool allowed{false};
+    std::string reason;
+};
+
+/**
+ * QSAVE: may a wallet or the node hand out this completed transaction once the
+ * mandatory stage applies to the next block?
+ *
+ * The answer is the rule in force, not a list kept here. It is allowed when:
+ *  - the consensus structure check (QSAVE::CheckQSAVEStructureAndCost, at the
+ *    mandatory stage, for the next block) accepts the transaction on its own:
+ *    no input is in scope, or the transaction is a valid entry to protective
+ *    recovery, or (OP_RETURN carrier) its bundle is in its own outputs; or
+ *  - @p proof_tx is given and is the paired proof transaction of @p tx: @p tx
+ *    ends in the reserved carrier output, @p proof_tx has the fixed shape and
+ *    spends that output, and its witness reads as factor chunks or as recovery
+ *    records. Nothing is verified: no factor, no proof, no registry lookup.
+ * Otherwise it is refused and `reason` names the two ways forward.
+ *
+ * Scope is the consensus classifier's (recovery::ClassifyRecoveryInput inside
+ * the structure check), so bare multisig, bare script and unknown witness
+ * versions are in scope here as they are in a block.
+ *
+ * @param[in] tx          the completed transaction (final scriptSigs and witnesses)
+ * @param[in] coins       the spent output of every input, with its height and
+ *                        coinbase flag where the caller knows them
+ * @param[in] profile     the loaded profile
+ * @param[in] next_height the height of the next block
+ * @param[in] proof_tx    the paired proof transaction, or nullptr
+ */
+QSAVECompletionCheck CheckQSAVECompletion(const CTransaction& tx,
+                                          const std::map<COutPoint, Coin>& coins,
+                                          const QSAVE::QSAVEProductionProfile& profile,
+                                          int next_height,
+                                          const CTransaction* proof_tx);
+
+//! The coins CheckQSAVECompletion needs, from the PSBT's own spent outputs
+//! (height `next_height`, not coinbase). A caller that can ask the node
+//! overwrites an entry with the node's coin.
+std::map<COutPoint, Coin> QSAVECoinsFromPSBT(const PartiallySignedTransaction& psbtx, int next_height);
 
 /**
  * Finalizes a PSBT if possible, and extracts it to a CMutableTransaction if it could be finalized.

@@ -5,6 +5,12 @@
 #include <psbt.h>
 
 #include <common/types.h>
+#include <coins.h>
+#include <consensus/qsave/pair.h>            // QSAVE: the pairing recognisers
+#include <consensus/qsave/profile.h>
+#include <consensus/qsave/recovery/record.h> // QSAVE: ReadCarriedRecords
+#include <consensus/qsave/verify.h>          // QSAVE: CheckQSAVEStructureAndCost
+#include <consensus/validation.h>
 #include <node/types.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
@@ -797,8 +803,113 @@ void RemoveUnnecessaryTransactions(PartiallySignedTransaction& psbtx)
     }
 }
 
+std::map<COutPoint, Coin> QSAVECoinsFromPSBT(const PartiallySignedTransaction& psbtx, int next_height)
+{
+    std::map<COutPoint, Coin> coins;
+    for (const PSBTInput& input : psbtx.inputs) {
+        CTxOut utxo;
+        if (!input.GetUTXO(utxo)) continue;
+        coins[input.GetOutPoint()] = Coin(utxo, next_height, /*fCoinBaseIn=*/false);
+    }
+    return coins;
+}
+
+namespace {
+//! `proof_tx` is the paired proof transaction of `tx`, by shape alone.
+bool PairsStructurally(const CTransaction& tx, const CTransaction& proof_tx,
+                       const QSAVE::QSAVEProductionProfile& profile, std::string& why)
+{
+    if (profile.carrier_kind != QSAVE::CarrierKind::PAIRED_PROOF_TX || !profile.pair.has_value()) {
+        why = "this profile has no paired proof transaction";
+        return false;
+    }
+    bool has_carrier_out = false;
+    const char* reason = "";
+    if (!QSAVE::CheckPairCarrierOutputs(tx, profile, has_carrier_out, reason)) {
+        why = reason;
+        return false;
+    }
+    if (!has_carrier_out) {
+        why = "the transaction has no carrier output for a proof transaction to spend";
+        return false;
+    }
+    const COutPoint carrier{tx.GetHash(), static_cast<uint32_t>(tx.vout.size() - 1)};
+    if (!QSAVE::HasPairProofTxShape(proof_tx, carrier, *profile.pair)) {
+        why = "the proof transaction does not have the fixed shape or does not spend this transaction's carrier output";
+        return false;
+    }
+    // The witness reads as factor chunks (a spend) or as recovery records (a
+    // release). Read with the consensus readers; nothing is verified.
+    std::vector<QSAVE::QSAVECarrier> chunks;
+    if (QSAVE::ReadPairWitnessCarriers(proof_tx, profile.spend_magic, profile.consensus_limits, chunks, reason)) {
+        return true;
+    }
+    QSAVE::recovery::CarriedRecords records;
+    const char* record_reason = "";
+    if (profile.recovery.has_value() &&
+        QSAVE::recovery::ReadCarriedRecords(tx, &proof_tx, profile, records, record_reason) &&
+        records.pair_carrier_output) {
+        return true;
+    }
+    why = strprintf("the proof transaction's witness is not readable (%s)", reason);
+    return false;
+}
+} // namespace
+
+QSAVECompletionCheck CheckQSAVECompletion(const CTransaction& tx,
+                                          const std::map<COutPoint, Coin>& coins,
+                                          const QSAVE::QSAVEProductionProfile& profile,
+                                          int next_height,
+                                          const CTransaction* proof_tx)
+{
+    static const char* const WAYS{
+        "Two ways forward: send every output to protective recovery with its entry record, "
+        "or pass the paired proof transaction that carries the second factor (argument proof_tx)"};
+    QSAVECompletionCheck out;
+
+    // The spent outputs, as a view the consensus check can read.
+    CCoinsViewCache view(&CoinsViewEmpty::Get());
+    for (uint32_t i = 0; i < tx.vin.size(); ++i) {
+        const auto it = coins.find(tx.vin[i].prevout);
+        if (it == coins.end() || it->second.IsSpent()) {
+            // Scope cannot be decided without the spent output. Fail closed.
+            out.reason = strprintf("QSAVE: the output spent by input %u is not known, so this transaction "
+                                   "cannot be checked against the two-factor rule; cannot complete", i);
+            return out;
+        }
+        view.AddCoin(tx.vin[i].prevout, Coin{it->second}, /*possible_overwrite=*/true);
+    }
+
+    // The rule in force for the next block, on the transaction alone.
+    const QSAVE::DeploymentState dep{/*optional_active=*/true, /*mandatory_active=*/true};
+    TxValidationState state;
+    std::optional<QSAVE::PendingVerify> job;
+    int64_t cost = 0;
+    if (QSAVE::CheckQSAVEStructureAndCost(tx, view, next_height, dep, profile, state, job, cost)) {
+        out.allowed = true;
+        return out;
+    }
+    const std::string alone{state.GetRejectReason()};
+
+    std::string why;
+    if (proof_tx != nullptr) {
+        if (PairsStructurally(tx, *proof_tx, profile, why)) {
+            out.allowed = true;
+            return out;
+        }
+        out.reason = strprintf("QSAVE: the proof transaction given is not the pair of this transaction: %s; "
+                               "cannot complete. %s", why, WAYS);
+        return out;
+    }
+    out.reason = strprintf("QSAVE: this transaction spends an output that needs a second factor and carries "
+                           "none (%s); cannot complete. %s", alone, WAYS);
+    return out;
+}
+
 bool FinalizePSBT(PartiallySignedTransaction& psbtx)
 {
+    // QSAVE: this generic finalizer combines script signatures only. A caller that
+    // hands the result out checks CheckQSAVECompletion() first.
     // Finalize input signatures -- in case we have partial signatures that add up to a complete
     //   signature, but have not combined them yet (e.g. because the combiner that created this
     //   PartiallySignedTransaction did not understand them), this will combine them into a final

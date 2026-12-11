@@ -23,6 +23,10 @@
 #include <common/system.h>
 #include <compat/compat.h>
 #include <consensus/params.h>
+#include <consensus/qsave/registered/lane.h> // QSAVE integration: RegisterLaneGuardVerifier
+#include <consensus/qsave/recovery/routes/seed_release.h> // QSAVE integration: RegisterSeedProofReleaseVerifier
+#include <consensus/qsave/profile.h> // QSAVE: LoadQSAVEProfile, StartupCheckQSAVEProfile
+#include <consensus/qsave/seedproof/seedproof_adapter.h> // QSAVE: RegisterQSAVEUnifiedSeedProofVerifier
 #include <crypto/hex_base.h>
 #include <dbwrapper.h>
 #include <httprpc.h>
@@ -67,6 +71,8 @@
 #include <node/mining_args.h>
 #include <node/mining_types.h>
 #include <node/peerman_args.h>
+#include <node/qsave_args.h> // QSAVE: ParseQSAVEArgs / node::QSAVEArgs / QSAVEEnableMode
+#include <node/qsave_registry.h> // QSAVE: StartupLoadQSAVERegistry
 #include <policy/feerate.h>
 #include <policy/fees/block_policy_estimator.h>
 #include <policy/fees/block_policy_estimator_args.h>
@@ -698,6 +704,31 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-acceptstalefeeestimates", strprintf("Read fee estimates even if they are stale (%sdefault: %u) fee estimates are considered stale if they are %s hours old", "regtest only; ", DEFAULT_ACCEPT_STALE_FEE_ESTIMATES, Ticks<std::chrono::hours>(MAX_FILE_AGE)), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-bytespersigop", strprintf("Equivalent bytes per sigop in transactions for relay and mining (default: %u)", DEFAULT_BYTES_PER_SIGOP), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg("-datacarrier", strprintf("Relay and mine data carrier transactions (default: %u)", DEFAULT_ACCEPT_DATACARRIER), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
+    argsman.AddArg("-qsavecarrier", strprintf("Relay and mine QSAVE carrier (OP_RETURN) transactions (default: %u)", true), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY); // QSAVE
+    // QSAVE: operational profile / service-advertisement args. These
+    // are NOT debug-only: they configure consensus-relevant QSAVE enforcement and
+    // the NODE_QSAVE_REQUIRED service bit. Parsed and validated by
+    // node::ParseQSAVEArgs() in AppInitMain before verifier registration.
+    argsman.AddArg("-qsave=<off|auto|on|required>", "QSAVE operating mode. 'off' loads no profile; 'auto' uses the compiled chain defaults; 'on' loads the profile and enforces QSAVE rules at configured heights without requiring peers; 'required' additionally requires a finite mandatory height and advertises NODE_QSAVE_REQUIRED (default: auto).", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION); // QSAVE
+    argsman.AddArg("-qsaveregistry=<file>", "QSAVE registered-route registry artifact. Regtest only: no registry is pinned for any other chain and the option is refused there. Requires -qsaveregistryhash.", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST); // QSAVE
+    argsman.AddArg("-qsavedropanchortable", "Erase the QSAVE registered-route anchor table when the node is started with no registry in force. Without this option such a start is refused. A pruned node cannot rebuild the table without -reindex.", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST); // QSAVE
+    argsman.AddArg("-qsaveregistryhash=<hex>", "The 32-byte registry hash the -qsaveregistry artifact must have. The node refuses to start if it does not.", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST); // QSAVE
+    argsman.AddArg("-qsaveprofile=<name>", "QSAVE profile to load. Regtest: regtest-qsave-default-v01 (the regtest default: the seed proof always and the registered route when -qsaveregistry is given, real verifiers only, the paired carrier), regtest-qsave-lanes-v01 (the same lanes; needs -qsaveregistry), or the test profile regtest-recovery-v01 (the OP_RETURN carrier, or the pair by -qsavecarrierkind=pair, with the test switches; it needs a registered-route registry (-qsaveregistry, -qsaveregistryhash), or -qsaveseedlane with -qsavecarrierkind=pair). A custom signet: the development network profile. Must match the active chain. No profile loads on mainnet.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION); // QSAVE
+    argsman.AddArg("-qsaveadvertise=<0|1>", "Advertise the NODE_QSAVE_REQUIRED service bit. Only valid with -qsave=required; setting -qsaveadvertise=0 with -qsave=required is a configuration error (default: implied by -qsave=required).", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION); // QSAVE
+    argsman.AddArg("-qsavepeerrequire=<0|1>", "Require connected peers to advertise NODE_QSAVE_REQUIRED and deliver a matching qsaveprofile; disconnect peers that do not. Only valid with -qsave=required (default: 0).", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION); // QSAVE
+    argsman.AddArg("-qsavestarkverifier", "Removed. Setting it refuses to start: the STK1 proof system is no longer in this node.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST); // QSAVE
+    argsman.AddArg("-qsavecarrierkind=<opreturn|pair>", "PROVISIONAL, regtest only: how a spend's factor bundle travels. opreturn (default) is OP_RETURN outputs of the spend; pair is the witness of a paired proof transaction in the same block.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-qsavepairplacement=<adjacent|later>", "PROVISIONAL, with -qsavecarrierkind=pair: the proof transaction must be immediately after its spend (adjacent, default) or anywhere later in the same block (later). later is honoured on -qsaveprofile=regtest-recovery-v01 only: the regtest default profile, regtest-qsave-lanes-v01 and the development network profile refuse it at startup.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-qsavepoolcontrol=<hex>", "PROVISIONAL, regtest only: the canonical bytes (hex) of the recovery pool's control structure, in place of the regtest profile's default: groups, thresholds, levels and delays, veto holders and switches. Nothing in it is final. A structure that does not validate refuses startup.", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST); // QSAVE
+    argsman.AddArg("-qsavetestkeylane", "Removed. Setting it refuses to start: this node has no test verifier.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-qsavecarrierrelay", "Removed. Setting it refuses to start: no profile had a carrier weight budget, so the option never changed relay.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST); // QSAVE
+    argsman.AddArg("-qsaveproofthreads=<n>", "Threads that verify the QSAVE proofs of one block (0 = the script verification thread count, see -par; 1 = in series). The result of validation does not depend on it. (default: 0)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-qsaveseedlane", "Regtest and the QSAVE development network only, with -qsavecarrierkind=pair: add the seed-derivation factor to the profile (one proof system per source family: P2WPKH, P2PKH, P2SH-P2WPKH, P2TR key path), verified by the unified seed-proof verifier. The regtest default profile, regtest-qsave-lanes-v01 and the development network profile have it always. (default: 0)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-qsaveoptionalmode=<consensus|relay>", "PROVISIONAL, regtest only: between the optional and the mandatory height the QSAVE rules are consensus rules (consensus, default) or relay policy only (relay).", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-qsaveactivation=<flag_height|signalled>", "QSAVE activation mode (regtest only; a test hook). 'flag_height' applies the two heights unconditionally; 'signalled' applies them only on a chain whose version-bits deployment 'qsave' is active at the optional height (set -vbparams=qsave:<start>:<timeout>:<optional height> and the two heights). See doc/qsave/activation-design-note.md.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-qsavetestdoubles", "Removed. Setting it refuses to start: the QSAVE development network runs the real verifiers only.", ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
+    argsman.AddArg("-qsaveoptionalheight=<n>", "Block height at which QSAVE optional (carrier-reserved) activation begins. Overrides the chain/profile default; regtest only (parsed in ReadRegTestArgs).", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS); // QSAVE
+    argsman.AddArg("-qsavemandatoryheight=<n>", "Block height at which QSAVE mandatory enforcement begins (in-scope spends require a valid QSAVE bundle). Overrides the chain/profile default; regtest only (parsed in ReadRegTestArgs).", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS); // QSAVE
     argsman.AddArg("-datacarriersize",
                    strprintf("Relay and mine transactions whose data-carrying raw scriptPubKeys in aggregate "
                              "are of this size or less, allowing multiple outputs (default: %u)",
@@ -1393,6 +1424,7 @@ static ChainstateLoadResult InitAndLoadChainstate(
     options.mempool = Assert(node.mempool.get());
     options.wipe_chainstate_db = do_reindex || do_reindex_chainstate;
     options.prune = chainman.m_blockman.IsPruneMode();
+    options.qsave_drop_anchor_table = args.GetBoolArg("-qsavedropanchortable", false); // QSAVE (registered route)
     options.check_blocks = args.GetIntArg("-checkblocks", DEFAULT_CHECKBLOCKS);
     options.check_level = args.GetIntArg("-checklevel", DEFAULT_CHECKLEVEL);
     options.require_full_verification = args.IsArgSet("-checkblocks") || args.IsArgSet("-checklevel");
@@ -1447,6 +1479,166 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     }
 
     LogInfo("Using at most %i automatic connections (%i file descriptors available)", nMaxConnections, available_fds);
+
+    // QSAVE: parse, validate, and apply the operational QSAVE
+    // configuration BEFORE verifier registration and BEFORE the first
+    // LoadQSAVEProfile (whose result is cached). ParseQSAVEArgs resolves the
+    // advertise_required / require_peers booleans, enforces every
+    // arg-combination refusal (mode/advertise/peerrequire coherence,
+    // height ordering, profile/chain match, removed options). On a configuration
+    // error we refuse to start rather than run mandatory QSAVE in an
+    // inconsistent state. This single block is the canonical QSAVE wiring
+    // sequence: it parses+validates+resolves the args, PUBLISHES them
+    // process-wide via node::SetQSAVEArgs (so the loader's GetQSAVEArgs(),
+    // net_processing's GetQSAVERequirePeers()/GetQSAVEAdvertiseRequired(), and
+    // getqsaveinfo's GetQSAVEArgs() all read the resolved value), and ORs the
+    // NODE_QSAVE_REQUIRED service bit into g_local_services when advertising is
+    // required. It runs BEFORE verifier registration, BEFORE the first cached
+    // LoadQSAVEProfile, and BEFORE connman/peerman construction.
+    auto qsave_args_res = node::ParseQSAVEArgs(args, chainparams);
+    if (!qsave_args_res) return InitError(util::ErrorString(qsave_args_res));
+    node::SetQSAVEArgs(*qsave_args_res);
+    if (qsave_args_res->advertise_required) {
+        g_local_services = ServiceFlags(g_local_services | NODE_QSAVE_REQUIRED);
+    }
+    const node::QSAVEArgs qsave_args{*qsave_args_res};
+    // QSAVE integration: threads for a block's proofs (an operator setting).
+    {
+        const int64_t qsave_proof_threads{args.GetIntArg("-qsaveproofthreads", 0)};
+        if (qsave_proof_threads < 0 || qsave_proof_threads > 64) {
+            return InitError(Untranslated("-qsaveproofthreads must be between 0 and 64"));
+        }
+        SetQSAVEProofThreads(static_cast<int>(qsave_proof_threads));
+    }
+
+    // QSAVE: warn on the contradictory combination
+    // -qsavecarrier=0 with -qsave=on|required — the node would refuse to relay
+    // and mine the QSAVE carrier transactions it is configured to require.
+    if (!args.GetBoolArg("-qsavecarrier", DEFAULT_ACCEPT_QSAVE_CARRIER) &&
+        (qsave_args.mode == node::QSAVEEnableMode::ON || qsave_args.mode == node::QSAVEEnableMode::REQUIRED)) {
+        InitWarning(_("QSAVE: -qsavecarrier=0 is set together with -qsave=on or -qsave=required; this node will not relay or mine the QSAVE carrier transactions it is configured to require."));
+    }
+
+    // QSAVE: warn when -qsave=required is combined with local
+    // relay policy that makes a normal one-proof wallet QSAVE spend
+    // non-standard. A one-proof spend writes its proof in an OP_RETURN carrier
+    // output; -datacarrier=0 sets max_datacarrier_bytes to nullopt
+    // (node/mempool_args.cpp), so IsStandardTx rejects any NULL_DATA output with
+    // reason "datacarrier" and the spend cannot be relayed by this node.
+    if (qsave_args.mode == node::QSAVEEnableMode::REQUIRED &&
+        !args.GetBoolArg("-datacarrier", DEFAULT_ACCEPT_DATACARRIER)) {
+        InitWarning(_("QSAVE: -qsave=required is set with -datacarrier=0; a normal one-proof QSAVE spend writes an OP_RETURN carrier output and will be non-standard (and therefore non-relayable) under this local policy."));
+    }
+
+    // QSAVE (registered route): load and pin the registry for this chain, or
+    // refuse to start (node/qsave_registry.h). A registry is taken on regtest
+    // and on the development network (a custom signet with its profile), and
+    // on no other chain.
+    // Integration: this runs BEFORE the verifier registrations and before any
+    // profile load that is kept, because the registry in force decides whether
+    // the profile has the registered lane (consensus/qsave/registered/lane.h).
+    {
+        std::string qsave_registry_error;
+        if (!node::StartupLoadQSAVERegistry(args, chainparams, qsave_registry_error)) {
+            return InitError(Untranslated(strprintf("QSAVE registered-route registry: %s", qsave_registry_error)));
+        }
+    }
+
+    // QSAVE VERIFIER REGISTRATION POINT.
+    // Every verifier a profile can pin is registered in this block, before the
+    // first cached LoadQSAVEProfile and before the startup self-check below. A
+    // profile whose verifier is not registered here refuses to start.
+    //
+    // Only real verifiers are registered. The node and the consensus and
+    // kernel libraries hold no test verifier; unit tests register their own
+    // doubles from the test utility library.
+    // QSAVE integration (registered route): the lane's verifier id resolves to
+    // a guard that refuses everything. The lane's factors are checked by
+    // CheckRegisteredInput in Phase B (verify.cpp), never through this
+    // registry; the guard exists so that the profile self-check finds every
+    // pinned verifier id registered, and so that a dispatch through the
+    // registry, should one ever be written, fails closed.
+    QSAVE::registered::RegisterLaneGuardVerifier(chainparams.GetChainType()); // QSAVE
+    // QSAVE integration: the registered route's release verifier, in
+    // the recovery proof verifier registry, under the id the recovery profile
+    // pins for route 1 when a registry is in force. No-op otherwise.
+    QSAVE::registered::RegisterLaneReleaseVerifier(chainparams.GetChainType()); // QSAVE
+    // QSAVE integration: the release verifier that refuses every
+    // release. Every recovery profile is built with both routes on it; a
+    // route leaves it when the profile has that route's lane (route 1: the
+    // registered lane; route 2: the seed lanes). Regtest only: the
+    // development network's profile always has both lanes.
+    QSAVE::registered::RegisterLaneReleaseGuardVerifier(chainparams.GetChainType()); // QSAVE
+    // The STK2 scaffold (test/util/qsave_seed_stark.cpp, test only) has no verifier in the
+    // node or its libraries: it does not prove the seed derivation and draws
+    // 64-bit challenges. Its adapter is a unit-test double
+    // and its profile name is refused (node/qsave_args.cpp).
+    // QSAVE integration: the seed-derivation proof verifier of the seed-proof
+    // line, behind the same verifier registry and the same IQSAVEVerifier
+    // interface as every other spend-side verifier. No-op unless the loaded
+    // profile pins its verifier id, which it does exactly when the profile
+    // has the seed lanes. It is bound to this chain's QD4 network
+    // id and refuses a record made for another network.
+    QSAVE::RegisterQSAVEUnifiedSeedProofVerifier(chainparams); // QSAVE
+    // Release from recovery by seed proof, route 2, when
+    // the profile has the seed lanes (recovery/routes/seed_release.h).
+    QSAVE::recovery::RegisterSeedProofReleaseVerifier(chainparams); // QSAVE
+
+    // QSAVE: fail-closed startup self-check. Run
+    // AFTER verifier registration above (the check requires a registered
+    // production verifier for the pinned verifier_id before mandatory QSAVE can
+    // be enabled). LoadQSAVEProfile returns std::nullopt on chains with no
+    // pinned profile (the fail-closed default), in which case the check is a
+    // no-op. If a profile IS pinned but is misconfigured (bad height ordering,
+    // policy>consensus, or a mandatory height without a registered production
+    // verifier), refuse to start rather than run with mandatory QSAVE in an
+    // inconsistent state.
+    {
+        const std::optional<QSAVE::QSAVEProductionProfile> qsave_profile = QSAVE::LoadQSAVEProfile(chainparams); // QSAVE
+        // QSAVE protective recovery: an EXPLICITLY selected recovery profile that fails to load is a
+        // startup error, never a silent "QSAVE disabled" — std::nullopt is only
+        // acceptable for the unset/chain-default paths.
+        // Integration: the same for the lanes-only profile (it needs a
+        // registry in force: -qsaveregistry and -qsaveregistryhash).
+        if (qsave_args.profile_name == "regtest-qsave-lanes-v01" && !qsave_profile.has_value()) {
+            return InitError(Untranslated("QSAVE: -qsaveprofile=regtest-qsave-lanes-v01 was selected but the profile did not load. It needs a registered-route registry in force (-qsaveregistry, -qsaveregistryhash). Refusing to start with QSAVE silently disabled."));
+        }
+        if (qsave_args.profile_name == "regtest-recovery-v01" && !qsave_profile.has_value()) { // QSAVE
+            return InitError(Untranslated("QSAVE: -qsaveprofile=regtest-recovery-v01 was selected but the profile did not load. It needs a registered-route registry (-qsaveregistry, -qsaveregistryhash), or -qsaveseedlane with -qsavecarrierkind=pair. Refusing to start with QSAVE silently disabled.")); // QSAVE
+        }
+        // QSAVE: -qsave=on and
+        // -qsave=required are explicit requests to enforce. If no profile
+        // loads for this chain the node would enforce nothing, and with
+        // 'required' it would still advertise NODE_QSAVE_REQUIRED and could
+        // disconnect peers that do not. Refuse to start instead. ('auto' and
+        // 'off' may run without a profile.)
+        if (!qsave_profile.has_value() &&
+            (qsave_args.mode == node::QSAVEEnableMode::ON || qsave_args.mode == node::QSAVEEnableMode::REQUIRED)) {
+            return InitError(Untranslated(strprintf(
+                "QSAVE: -qsave=%s was set but no QSAVE profile loads on chain '%s'%s; the node would enforce nothing. Refusing to start.",
+                qsave_args.mode == node::QSAVEEnableMode::REQUIRED ? "required" : "on",
+                chainparams.GetChainTypeString(),
+                qsave_args.profile_name.empty() ? "" : " for -qsaveprofile=" + qsave_args.profile_name)));
+        }
+        if (qsave_args.profile_name == QSAVEDevnet::PROFILE_NAME && !qsave_profile.has_value()) {
+            return InitError(Untranslated(strprintf("QSAVE: -qsaveprofile=%s was selected but the profile did not load. It needs a registered-route registry in force (-qsaveregistry, -qsaveregistryhash). Refusing to start with QSAVE silently disabled.", QSAVEDevnet::PROFILE_NAME)));
+        }
+        // QSAVE integration (registered route): a registry in force must be
+        // in the profile the node enforces. If the profile did not load, or
+        // loaded without the registry's lane, the node would index records
+        // and enforce nothing with them. Refuse to start.
+        if (const auto qsave_registry{QSAVE::registered::ActiveRegistry(chainparams.GetChainType())}) {
+            const QSAVE::ProofSystemProfile* lane{qsave_profile.has_value()
+                ? qsave_profile->FindProofSystem(QSAVE::registered::REGISTERED_LANE_PROOF_SYSTEM_ID) : nullptr};
+            if (lane == nullptr || !QSAVE::registered::IsLaneOf(*lane, *qsave_registry)) {
+                return InitError(Untranslated("QSAVE: a registered-route registry is in force but the loaded QSAVE profile does not carry its lane; refusing to start."));
+            }
+        }
+        std::string qsave_profile_error; // QSAVE
+        if (!QSAVE::StartupCheckQSAVEProfile(chainparams, qsave_profile, qsave_profile_error)) { // QSAVE
+            return InitError(Untranslated(strprintf("QSAVE profile self-check failed: %s", qsave_profile_error))); // QSAVE
+        }
+    }
 
     // Warn about relative -datadir path.
     if (args.IsArgSet("-datadir") && !args.GetPathArg("-datadir").is_absolute()) {
@@ -1899,6 +2091,19 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     ChainstateManager& chainman = *Assert(node.chainman);
     auto& kernel_notifications{*Assert(node.notifications)};
+
+    // QSAVE: a snapshot holds the unspent outputs
+    // and nothing else. The registered route's anchor index is built from
+    // blocks, including blocks before activation, and is not carried in a
+    // snapshot. Until it is, a QSAVE node must not validate on top of a
+    // snapshot that background validation has not finished. loadtxoutset
+    // refuses for the same reason (rpc/blockchain.cpp).
+    if (const auto qsave_profile_for_snapshot{QSAVE::LoadQSAVEProfile(chainparams)}; qsave_profile_for_snapshot.has_value()) {
+        LOCK(cs_main);
+        if (chainman.CurrentChainstate().m_assumeutxo == Assumeutxo::UNVALIDATED || chainman.HistoricalChainstate() != nullptr) {
+            return InitError(Untranslated("QSAVE: this datadir holds an assumeutxo snapshot chainstate that has not finished background validation. Snapshots are refused while a QSAVE profile is loaded. Restart with -qsave=off until validation completes, or resynchronize."));
+        }
+    }
 
     assert(!node.peerman);
     node.peerman = PeerManager::make(*node.connman, *node.addrman,
