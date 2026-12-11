@@ -8,6 +8,7 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   chacha20poly1305.cpp
   hex_base.cpp
   hkdf_sha256_32.cpp
+  hkdf_sha512.cpp   # QSAVE: HKDF-SHA-512 (RFC 5869), wallet side
   hmac_sha256.cpp
   hmac_sha512.cpp
   muhash.cpp
@@ -19,6 +20,8 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   sha3.cpp
   sha512.cpp
   siphash.cpp
+  slhdsa.cpp        # QSAVE: SLH-DSA (FIPS 205) verification, SHA-2 parameter sets — consensus path
+  slhdsa_sign.cpp   # QSAVE: SLH-DSA key generation and signing — wallet side only
   ../support/cleanse.cpp
   ../support/lockedpool.cpp
 )
