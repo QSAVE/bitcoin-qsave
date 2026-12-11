@@ -76,6 +76,13 @@ bool LoadMempool(CTxMemPool& pool, const fs::path& load_path, Chainstate& active
         uint64_t txns_tried = 0;
         LogInfo("Loading %u mempool transactions from file...\n", total_txns_to_load);
         int next_tenth_to_report = 0;
+        // QSAVE, PROVISIONAL (the carrier is not final). A spend with a carrier output
+        // is refused alone ("qsave-pair-proof-tx-missing"); it is held here
+        // until the transaction that spends its carrier output is read, and
+        // the two are then submitted together. The file is written parents
+        // first, so the spend is read before its proof transaction.
+        struct QsavePendingSpend { CTransactionRef tx; int64_t time; };
+        std::map<COutPoint, QsavePendingSpend> qsave_pending_spends;
         while (txns_tried < total_txns_to_load) {
             const int percentage_done(100.0 * txns_tried / total_txns_to_load);
             if (next_tenth_to_report < percentage_done / 10) {
@@ -102,9 +109,25 @@ bool LoadMempool(CTxMemPool& pool, const fs::path& load_path, Chainstate& active
             }
             if (nTime > TicksSinceEpoch<std::chrono::seconds>(now - pool.m_opts.expiry)) {
                 LOCK(cs_main);
+                if (tx->vin.size() == 1) {
+                    if (const auto pending{qsave_pending_spends.find(tx->vin[0].prevout)}; pending != qsave_pending_spends.end()) {
+                        if (AcceptQSAVEPairToMemoryPool(active_chainstate, pending->second.tx, tx, pending->second.time, /*bypass_limits=*/false)) {
+                            count += 2;
+                        } else {
+                            failed += 2;
+                        }
+                        qsave_pending_spends.erase(pending);
+                        continue;
+                    }
+                }
                 const auto& accepted = AcceptToMemoryPool(active_chainstate, tx, nTime, /*bypass_limits=*/false, /*test_accept=*/false);
                 if (accepted.m_result_type == MempoolAcceptResult::ResultType::VALID) {
                     ++count;
+                } else if (accepted.m_state.GetResult() == TxValidationResult::TX_RECONSIDERABLE &&
+                           accepted.m_state.GetRejectReason() == "qsave-pair-proof-tx-missing" && !tx->vout.empty()) {
+                    qsave_pending_spends.insert_or_assign(
+                        COutPoint{tx->GetHash(), static_cast<uint32_t>(tx->vout.size() - 1)},
+                        QsavePendingSpend{tx, nTime});
                 } else {
                     // mempool may contain the transaction already, e.g. from
                     // wallet(s) having loaded it while we were processing
@@ -122,6 +145,7 @@ bool LoadMempool(CTxMemPool& pool, const fs::path& load_path, Chainstate& active
             if (active_chainstate.m_chainman.m_interrupt)
                 return false;
         }
+        failed += qsave_pending_spends.size(); // spends whose proof transaction was not in the file
         std::map<Txid, CAmount> mapDeltas;
         file >> mapDeltas;
 

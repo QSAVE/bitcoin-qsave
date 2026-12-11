@@ -14,6 +14,17 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
+// QSAVE: two-phase consensus pipeline + profile/verifier/registry.
+#include <consensus/qsave/errors.h>
+#include <consensus/qsave/profile.h>
+#include <consensus/qsave/registered/anchor_index.h>
+#include <node/qsave_proof_cache.h> // QSAVE integration: cache of valid Phase-B results
+#include <atomic>
+#include <thread>
+#include <consensus/qsave/registered/registry.h>
+#include <consensus/qsave/verifier_iface.h>
+#include <consensus/qsave/verify.h>
+#include <node/qsave_activation.h> // QSAVE: the one stage gate
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
@@ -292,6 +303,242 @@ static bool IsCurrentForFeeEstimation(Chainstate& active_chainstate) EXCLUSIVE_L
     return true;
 }
 
+// QSAVE: file-local resolution helpers for the consensus hooks.
+// The QSAVE production profile is a per-chain consensus input loaded once and
+// cached for the process lifetime (the chain type is fixed after SelectParams).
+// LoadQSAVEProfile() returns std::nullopt on chains with no pinned profile (every
+// production chain until an externally-pinned profile is wired for it), so QSAVE is a
+// no-op there. Resolution is keyed by the height being (re)validated, NEVER the
+// tip (reorg/AssumeUTXO correctness).
+//
+// QSAVE: ResolveQSAVEDeployment() reads the (re)validated block's Consensus::Params
+// activation heights (qsave_optional_spend_height / qsave_mandatory_height), wired in
+// chainparams.cpp, so consensus and the getqsaveinfo RPC share a single height
+// source. The profile presence still fails closed (no pinned profile ->
+// QSAVE inactive).
+// QSAVE: which stage applies is decided in one place, node::QSAVEStageAfter
+// (node/qsave_activation.h), which ResolveQSAVEDeployment below calls. Under
+// the activation mode in Consensus::Params it is either FLAG_HEIGHT (the
+// heights apply unconditionally) or SIGNALLED (the heights apply on a chain
+// whose DEPLOYMENT_QSAVE version-bits entry locked in in time, and on no
+// other: a chain that did not lock in is never active). The answer is a
+// function of the block's height and its own ancestors, so it is the same
+// after a reorganisation and under AssumeUTXO.
+namespace {
+
+//! Cached profile accessor. The optional is loaded once per chain; `loaded==true`
+//! and a non-nullopt result means QSAVE is configured for this chain.
+const std::optional<QSAVE::QSAVEProductionProfile>& GetCachedQSAVEProfile(const CChainParams& params)
+{
+    // Function-local static cache. The active chain type does not change for the
+    // life of the process, so a single cached load is correct.
+    static std::optional<QSAVE::QSAVEProductionProfile> cached{QSAVE::LoadQSAVEProfile(params)};
+    return cached;
+}
+
+//! QSAVE (registered route): the registry in force for this chain, or null (the
+//! registered route is then inactive and nothing is indexed). Registries are
+//! held per chain and can only be put in force for the chain whose network id
+//! they carry (consensus/qsave/registered/registry.h).
+std::shared_ptr<const QSAVE::registered::Registry> RegisteredRouteRegistry(const CChainParams& params)
+{
+    return QSAVE::registered::ActiveRegistry(params.GetChainType());
+}
+
+//! QSAVE (registered route): a UTXO snapshot does not carry the anchor index,
+//! and the index cannot be rebuilt from the UTXO set, so a chainstate started
+//! from a snapshot would be missing consensus state. Until a snapshot format
+//! commits to the index, snapshots are refused on a chain where a
+//! registered-route registry is in force (which is what creates the index).
+//! Regtest always has a QSAVE production profile loaded, so keying the refusal
+//! on the profile alone would refuse every regtest snapshot, including the
+//! node's own snapshot tests; it is keyed on the registry. This is a default;
+//! it is this one switch.
+constexpr bool QSAVE_REFUSE_SNAPSHOT_ON_QSAVE_CHAIN{true};
+
+//! QSAVE (recovery pool state): the value a checked transaction takes out of
+//! the pool, for the mempool entry (the block assembler reads it).
+static int64_t QsavePoolReleased(const std::optional<QSAVE::PendingVerify>& job)
+{
+    int64_t total{0};
+    if (job && job->recovery_items) {
+        for (const auto& r : job->recovery_items->effects.released) total += r.amount;
+    }
+    return total;
+}
+
+//! Resolve the QSAVE stage for the block that follows `pindexPrev`. Both flags
+//! are false when no profile is configured (fail closed). The decision itself
+//! is node::QSAVEActivationAfter: the stage is a
+//! function of the block's height and its own ancestors, under the activation
+//! mode in Consensus::Params. No caller compares a height with the chain
+//! parameters directly.
+QSAVE::DeploymentState ResolveQSAVEDeployment(const CBlockIndex* pindexPrev, const ChainstateManager& chainman, const std::optional<QSAVE::QSAVEProductionProfile>& profile)
+{
+    return node::QSAVEStageAfter(pindexPrev, chainman.GetConsensus(), chainman.m_versionbitscache,
+                                 profile.has_value() && profile->loaded);
+}
+
+} // namespace
+
+namespace {
+std::atomic<int> g_qsave_proof_threads{0};
+
+//! One Phase-B job of a block.
+struct QsaveBlockJob {
+    size_t tx_index{0};
+    QSAVE::PendingVerify job;
+    bool cacheable{false};
+    uint256 cache_key;
+};
+
+//! The consensus domain of a profile: the part of the proof-cache key that
+//! names the rules.
+uint256 QsaveProfileDomain(const QSAVE::QSAVEProductionProfile& profile)
+{
+    return QSAVE::ConsensusDomain(profile.network_id, profile.activation_id, profile.canonical_encoding_id,
+                                  profile.carrier_format_id, profile.cost_table_id);
+}
+
+//! Whether a Phase-B job's result is a function of the two transactions and
+//! the profile alone (node/qsave_proof_cache.h). A registered-route job reads
+//! the anchor index and the height; a recovery job reads heights.
+bool QsaveJobCacheable(const QSAVE::PendingVerify& job)
+{
+    return job.has_normal_qsave_job && !job.recovery_items.has_value() && !job.registered_lane.has_value();
+}
+
+//! Verify the Phase-B jobs of one block on up to `threads` threads.
+//!
+//! The answer is the same for every thread count: the block is valid iff
+//! every job verifies, and on failure the job reported is the one with the
+//! LOWEST transaction index among those that fail. A worker never skips a job
+//! whose index is below the lowest failure seen so far, so that job is always
+//! run; jobs above it may be skipped, which changes nothing reported.
+//! Nothing is written to shared state except the per-job result slots and the
+//! proof cache, which records successes only.
+//!
+//! Exceptions. The workers are plain threads: an exception that left one
+//! would end the process. VerifyQSAVEProofs lets none out, and the rest of a worker's step
+//! is inside a handler of its own. A job that ended in an exception about its
+//! input is an invalid job like any other. A job that could not be completed
+//! for a reason outside its input (out of memory above all: a block of seed
+//! proofs holds a large transient allocation per thread) has NO verdict. It
+//! is not a failure of the block, because a node that marked a valid block
+//! invalid for want of memory would leave the chain until an operator
+//! intervened. Such jobs are run again on the calling thread, one at a time,
+//! after the workers have finished and released their memory. If one still
+//! cannot be completed and no job is invalid, `system_error` is set and the
+//! caller stops with a fatal error, the block neither accepted nor marked
+//! invalid. A thread that cannot be started is done without.
+//!
+//! Returns true if all verify. Otherwise either sets `system_error`, or fills
+//! `failed_index` (an index into `jobs`) and `failed_state`.
+bool VerifyQsaveBlockJobs(const CBlock& block, const std::vector<QsaveBlockJob>& jobs,
+                          const QSAVE::QSAVEProductionProfile& profile, int threads,
+                          size_t& failed_index, TxValidationState& failed_state, bool& system_error)
+{
+    system_error = false;
+    const QSAVE::IQSAVEVerifierRegistry& verifiers{QSAVE::GetGlobalQSAVEVerifierRegistry()};
+    node::QSAVEProofCache& cache{node::GetQSAVEProofCache()};
+    const size_t n{jobs.size()};
+    std::vector<TxValidationState> states(n);
+    std::vector<char> ok(n, 0);
+    std::vector<char> no_verdict(n, 0);
+    std::atomic<size_t> next{0};
+    std::atomic<size_t> lowest_failed{n};
+
+    //! One job. Never throws.
+    const auto run_job = [&](size_t k) noexcept {
+        const QsaveBlockJob& j{jobs[k]};
+        bool resources{false};
+        try {
+            if (j.cacheable && cache.Contains(j.cache_key)) {
+                ok[k] = 1;
+                return;
+            }
+            if (QSAVE::VerifyQSAVEProofs(j.job, *block.vtx[j.tx_index], profile, verifiers, states[k], &resources)) {
+                ok[k] = 1;
+                no_verdict[k] = 0;
+                // A cache that cannot take the entry changes nothing but speed.
+                try {
+                    if (j.cacheable) cache.Insert(j.cache_key);
+                } catch (...) {
+                }
+                return;
+            }
+        } catch (...) {
+            resources = true; // the cache lookup: nothing was decided
+        }
+        if (resources) {
+            no_verdict[k] = 1;
+            return;
+        }
+        no_verdict[k] = 0;
+        size_t seen{lowest_failed.load()};
+        while (k < seen && !lowest_failed.compare_exchange_weak(seen, k)) {}
+    };
+
+    const auto work = [&]() noexcept {
+        for (;;) {
+            const size_t k{next.fetch_add(1)};
+            if (k >= n) return;
+            if (k > lowest_failed.load()) continue; // cannot be the reported failure
+            run_job(k);
+        }
+    };
+
+    const size_t workers{std::min<size_t>(n, static_cast<size_t>(std::max(1, threads)))};
+    if (workers <= 1) {
+        work();
+    } else {
+        std::vector<std::thread> pool;
+        try {
+            pool.reserve(workers - 1);
+            for (size_t t = 0; t + 1 < workers; ++t) pool.emplace_back(work);
+        } catch (...) {
+            // A thread could not be started: the calling thread and the
+            // threads that did start do all the jobs.
+        }
+        work();
+        for (std::thread& t : pool) t.join();
+    }
+
+    // The jobs without a verdict, again, one at a time, lowest index first.
+    // One above an invalid job cannot be the failure reported and is left.
+    bool unresolved{false};
+    for (size_t k = 0; k < n; ++k) {
+        if (!no_verdict[k] || k > lowest_failed.load()) continue;
+        states[k] = TxValidationState{};
+        run_job(k);
+        if (no_verdict[k]) unresolved = true;
+    }
+
+    const size_t failed{lowest_failed.load()};
+    if (failed < n) {
+        // An invalid job makes the block invalid whatever became of the others.
+        failed_index = failed;
+        failed_state = states[failed];
+        return false;
+    }
+    if (unresolved) {
+        system_error = true;
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+void SetQSAVEProofThreads(int threads) { g_qsave_proof_threads.store(std::max(0, threads)); }
+int GetQSAVEProofThreads() { return g_qsave_proof_threads.load(); }
+
+node::QSAVEActivation QSAVEActivationAfter(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
+{
+    const std::optional<QSAVE::QSAVEProductionProfile>& profile{GetCachedQSAVEProfile(chainman.GetParams())};
+    return node::QSAVEActivationAfter(pindexPrev, chainman.GetConsensus(), chainman.m_versionbitscache,
+                                      profile.has_value() && profile->loaded);
+}
+
 void Chainstate::MaybeUpdateMempoolForReorg(
     DisconnectedBlockTransactions& disconnectpool,
     bool fAddToMempool)
@@ -308,8 +555,58 @@ void Chainstate::MaybeUpdateMempoolForReorg(
         // back to the mempool starting with the earliest transaction that had
         // been previously seen in a block.
         const auto queuedTx = disconnectpool.take();
+
+        // QSAVE, PROVISIONAL (the carrier is not final). Under the paired carrier a
+        // spend is admitted only with its proof transaction, so the two are
+        // put back together. proof_of: carrier outpoint -> the disconnected
+        // transaction that spends it. handled: transactions dealt with as part
+        // of a pair, and whether the pair went in.
+        std::map<COutPoint, CTransactionRef> qsave_proof_of;
+        std::map<Txid, bool> qsave_handled;
+        const std::optional<QSAVE::QSAVEProductionProfile>& qsave_reorg_profile{GetCachedQSAVEProfile(m_chainman.GetParams())};
+        const bool qsave_pairs{fAddToMempool && qsave_reorg_profile.has_value() &&
+                               qsave_reorg_profile->carrier_kind == QSAVE::CarrierKind::PAIRED_PROOF_TX &&
+                               qsave_reorg_profile->pair.has_value()};
+        const auto qsave_has_carrier_out = [&](const CTransaction& tx) {
+            return qsave_pairs && !tx.IsCoinBase() && !tx.vout.empty() &&
+                   tx.vout.back().scriptPubKey == qsave_reorg_profile->pair->carrier_script;
+        };
+        if (qsave_pairs) {
+            std::set<COutPoint> carrier_outpoints;
+            for (const CTransactionRef& tx : queuedTx) {
+                if (qsave_has_carrier_out(*tx)) {
+                    carrier_outpoints.emplace(tx->GetHash(), static_cast<uint32_t>(tx->vout.size() - 1));
+                }
+            }
+            if (!carrier_outpoints.empty()) {
+                for (const CTransactionRef& tx : queuedTx) {
+                    if (tx->vin.size() == 1 && carrier_outpoints.contains(tx->vin[0].prevout)) {
+                        qsave_proof_of.emplace(tx->vin[0].prevout, tx);
+                    }
+                }
+            }
+        }
+
         auto it = queuedTx.rbegin();
         while (it != queuedTx.rend()) {
+            if (qsave_has_carrier_out(**it) && !qsave_handled.contains((*it)->GetHash())) {
+                const auto proof_it = qsave_proof_of.find(
+                    COutPoint{(*it)->GetHash(), static_cast<uint32_t>((*it)->vout.size() - 1)});
+                if (proof_it != qsave_proof_of.end()) {
+                    const bool ok{AcceptQSAVEPairToMemoryPool(*this, *it, proof_it->second, GetTime(), /*bypass_limits=*/true)};
+                    qsave_handled.emplace((*it)->GetHash(), ok);
+                    qsave_handled.emplace(proof_it->second->GetHash(), ok);
+                }
+            }
+            if (const auto handled{qsave_handled.find((*it)->GetHash())}; handled != qsave_handled.end()) {
+                if (!handled->second) {
+                    m_mempool->removeRecursive(**it, MemPoolRemovalReason::REORG);
+                } else if (m_mempool->exists((*it)->GetHash())) {
+                    vHashUpdate.push_back((*it)->GetHash());
+                }
+                ++it;
+                continue;
+            }
             // ignore validation errors in resurrected transactions
             if (!fAddToMempool || (*it)->IsCoinBase() ||
                 AcceptToMemoryPool(*this, *it, GetTime(),
@@ -386,6 +683,110 @@ void Chainstate::MaybeUpdateMempoolForReorg(
     m_mempool->removeForReorg(m_chain, filter_final_and_mature);
     // Re-limit mempool size, in case we added any transactions
     LimitMempoolSize(*m_mempool, this->CoinsTip());
+}
+
+// QSAVE: activation-boundary mempool revalidation pass. See the
+// declaration in validation.h. Authoritative QSAVE validity pass on a tip change.
+void Chainstate::RevalidateMempoolForQSAVE(int target_height)
+{
+    if (!m_mempool) return;
+    AssertLockHeld(cs_main);
+    AssertLockHeld(m_mempool->cs);
+
+    const CChainParams& params{m_chainman.GetParams()};
+    const std::optional<QSAVE::QSAVEProductionProfile>& profile{GetCachedQSAVEProfile(params)};
+    // The target block is the one after the tip (the only caller passes tip+1).
+    Assume(target_height == m_chain.Height() + 1);
+    const QSAVE::DeploymentState dep{ResolveQSAVEDeployment(m_chain.Tip(), m_chainman, profile)}; // QSAVE: the one stage gate
+    if (!dep.optional_active) return; // QSAVE not active for the target block: nothing to revalidate
+    // QSAVE integration (registered route): the registry in force and this
+    // chainstate's anchor index, for a bundle of the registered lane.
+    const QSAVE::registered::LaneContext qsave_lane_ctx{RegisteredRouteRegistry(params), &CoinsDB().QsaveAnchors()};
+
+    // Mempool-aware UTXO view (the same backing PreChecks uses) so Phase A can read
+    // spent outputs for in-scope inputs whose prevouts are in-mempool or confirmed.
+    // Phase A requires a CCoinsViewCache, so wrap the CCoinsViewMemPool as its base
+    // (mirrors MemPoolAccept's m_view -> m_viewmempool backing).
+    CCoinsViewMemPool view_mempool{&CoinsTip(), *m_mempool};
+    CCoinsViewCache view{&view_mempool};
+
+    // Collect transactions that are now invalid under the target-height profile.
+    // Re-run Phase A only (the structural + cost gate); a tx that is in-scope-
+    // mandatory but lacks a valid bundle, or is now over the per-tx cost ceiling,
+    // is rejected by Phase A and must be evicted. We do not re-run Phase B here:
+    // a tx that passed admission already had its proofs verified, and Phase A
+    // re-derives the "bundle required" decision for the new target height.
+    // (One exception, below: a registered-route job is re-verified, because
+    // its verdict reads the anchor index, which a reorganisation changes.)
+    // QSAVE, PROVISIONAL (the carrier is not final): under the paired carrier a spend
+    // is re-checked with its proof transaction (the pool's spender of its
+    // carrier output), and a proof transaction is not classified itself.
+    const bool pair_carrier{profile->carrier_kind == QSAVE::CarrierKind::PAIRED_PROOF_TX && profile->pair.has_value()};
+    // QSAVE: the pool state of this chainstate. A pool transaction whose rule
+    // reads it (a recorded removal now in force, the rate limit) is re-checked
+    // against the state the new tip left, and leaves the pool if it no longer holds.
+    QSAVE::ChainContext qsave_chain_ctx;
+    qsave_chain_ctx.pool_state = &CoinsDB().QsavePoolState();
+    qsave_chain_ctx.lane = QSAVE::registered::LaneContext{RegisteredRouteRegistry(params), &CoinsDB().QsaveAnchors()};
+    std::vector<CTransactionRef> to_evict;
+    for (const CTxMemPoolEntry& entry : m_mempool->mapTx) {
+        const CTransactionRef& ptx{entry.GetSharedTx()};
+        TxValidationState state;
+        std::optional<QSAVE::PendingVerify> job;
+        int64_t cost = 0;
+        const CTransaction* pair_proof_tx{nullptr};
+        if (pair_carrier) {
+            if (entry.IsQsavePairProof()) continue;
+            if (!ptx->vout.empty() && ptx->vout.back().scriptPubKey == profile->pair->carrier_script) {
+                pair_proof_tx = m_mempool->GetConflictTx(
+                    COutPoint{ptx->GetHash(), static_cast<uint32_t>(ptx->vout.size() - 1)});
+            }
+        }
+        if (!QSAVE::CheckQSAVEStructureAndCost(*ptx, view, target_height, dep, *profile, state, job, cost, pair_proof_tx, &qsave_chain_ctx)) {
+            to_evict.push_back(ptx);
+            continue;
+        }
+        // QSAVE integration: a registered-route spend sits
+        // in the mempool on the strength of an anchor in the index. A
+        // reorganisation can remove that anchor, or move it to a height after
+        // advance registration ends;
+        // Phase A above read the index as it stands now, and the registered
+        // verdict is Phase B's (step 5). Re-run Phase B for such a job, and
+        // only for it: its verification is one SLH-DSA signature, and it is
+        // the one job whose answer depends on chain state (registered jobs
+        // are never in the proof cache). Without this, a block template could
+        // hold a spend the node itself would refuse in a block.
+        if (job.has_value() && job->registered_lane.has_value()) {
+            const CTransaction& spend_for_b{*ptx};
+            if (!QSAVE::VerifyQSAVEProofs(*job, spend_for_b, *profile, QSAVE::GetGlobalQSAVEVerifierRegistry(), state)) {
+                to_evict.push_back(ptx);
+                continue;
+            }
+        }
+        entry.SetQsavePoolReleased(QsavePoolReleased(job));
+        // Per-tx policy cost ceiling for the new target height (admission keyed it
+        // to the prior height; a profile change can move the ceiling).
+        if (!QSAVE::CheckQSAVEPolicyCost(cost, *profile, state)) {
+            to_evict.push_back(ptx);
+            continue;
+        }
+        // QSAVE: refresh the stored per-entry verify cost with the
+        // recomputed value so the BlockAssembler's per-block accounting reads the
+        // cost for the CURRENT target height, not the admission-time one.
+        entry.SetQsaveVerifyCost(cost);
+    }
+
+    // Evict each now-invalid entry together with its descendants. Iterating the
+    // collected refs (not the live index) avoids iterator invalidation; entries
+    // already removed as a descendant of an earlier eviction are simply absent.
+    for (const CTransactionRef& ptx : to_evict) {
+        if (m_mempool->exists(ptx->GetHash())) {
+            m_mempool->removeRecursive(*ptx, MemPoolRemovalReason::REORG);
+        }
+    }
+    if (!to_evict.empty()) {
+        LimitMempoolSize(*m_mempool, this->CoinsTip());
+    }
 }
 
 /**
@@ -528,6 +929,25 @@ public:
             };
         }
 
+        /** QSAVE, PROVISIONAL (the carrier is not final): a spend and its paired proof
+         *  transaction put back together, after a block is disconnected
+         *  (bypass_limits, as for single transactions there) or when
+         *  mempool.dat is loaded (limits apply, to the pair as one unit). */
+        static ATMPArgs QsavePairReadd(const CChainParams& chainparams, int64_t accept_time, bool bypass_limits,
+                                       std::vector<COutPoint>& coins_to_uncache) {
+            return ATMPArgs{/*chainparams=*/ chainparams,
+                            /*accept_time=*/ accept_time,
+                            /*bypass_limits=*/ bypass_limits,
+                            /*coins_to_uncache=*/ coins_to_uncache,
+                            /*test_accept=*/ false,
+                            /*allow_replacement=*/ true,
+                            /*allow_sibling_eviction=*/ false,
+                            /*package_submission=*/ true, // the caller trims
+                            /*package_feerates=*/ !bypass_limits,
+                            /*client_maxfeerate=*/ {},
+            };
+        }
+
         /** Parameters for a single transaction within a package. */
         static ATMPArgs SingleInPackageAccept(const ATMPArgs& package_args) {
             return ATMPArgs{/*chainparams=*/ package_args.m_chainparams,
@@ -626,6 +1046,10 @@ private:
     // of checking a given transaction.
     struct Workspace {
         explicit Workspace(const CTransactionRef& ptx) : m_ptx(ptx), m_hash(ptx->GetHash()) {}
+        /** QSAVE, PROVISIONAL (the carrier is not final): this transaction is a paired
+         * proof transaction (pair.h): its one input is the carrier output of
+         * an unconfirmed spend and it has the fixed shape. Set by PreChecks. */
+        bool m_qsave_pair_proof{false};
         /** Txids of mempool transactions that this transaction directly conflicts with or may
          * replace via sibling eviction. */
         std::set<Txid> m_conflicts;
@@ -668,6 +1092,17 @@ private:
     // only tests that are fast should be done here (to avoid CPU DoS).
     bool PreChecks(ATMPArgs& args, Workspace& ws) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
+    //! QSAVE: the reserved carrier script of the paired proof transaction when
+    //! that carrier is in force for the next block, else null. Passed to
+    //! CheckEphemeralSpends (policy/ephemeral_policy.h).
+    const CScript* QsavePairCarrierScript(const ATMPArgs& args) const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        const std::optional<QSAVE::QSAVEProductionProfile>& profile{GetCachedQSAVEProfile(args.m_chainparams)};
+        if (!profile.has_value() || profile->carrier_kind != QSAVE::CarrierKind::PAIRED_PROOF_TX || !profile->pair.has_value()) return nullptr;
+        if (!ResolveQSAVEDeployment(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, profile).optional_active) return nullptr;
+        return &profile->pair->carrier_script;
+    }
+
     // Run checks for mempool replace-by-fee, only used in AcceptSingleTransaction.
     bool ReplacementChecks(Workspace& ws) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
@@ -685,6 +1120,24 @@ private:
     // PolicyScriptChecks(). This requires that all inputs either be in our
     // utxo set or in the mempool.
     bool ConsensusScriptChecks(const ATMPArgs& args, Workspace& ws) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
+
+    // QSAVE: single-transaction QSAVE consensus check. Runs
+    // Phase A (structure+cost) and Phase B (proof verification) against the
+    // package-augmented coins view (m_view) using the tip+1 deployment/profile.
+    // Called after ConsensusScriptChecks and before the m_test_accept
+    // return so the first factor is fully validated before Phase B and
+    // testmempoolaccept reports precise qsave-* reasons.
+    bool ConsensusQSAVEChecks(const ATMPArgs& args, Workspace& ws) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
+
+    // QSAVE: package QSAVE consensus check. Runs per-tx
+    // Phase A + per-package cost + Phase B over the package workspaces. MUST be
+    // called after the per-tx PolicyScriptChecks and BEFORE both the package
+    // m_test_accept return and SubmitPackage/FinalizeSubpackage — i.e. before any
+    // irreversible mempool mutation (changeset Apply). Phase B needs only the coins
+    // view + Phase-A snapshots, not mempool membership, so no rollback is required.
+    bool PackageQSAVEChecks(const ATMPArgs& args, std::vector<Workspace>& workspaces,
+                            PackageValidationState& package_state,
+                            std::map<Wtxid, MempoolAcceptResult>& results) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
     // Try to add the transaction to the mempool, removing any conflicts first.
     void FinalizeSubpackage(const ATMPArgs& args) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
@@ -802,8 +1255,41 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
 
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
+    // QSAVE: chain/profile context for the QSAVE relay-policy
+    // steps below. Pure reads; no side effects.
+    const std::optional<QSAVE::QSAVEProductionProfile>& qsave_profile{GetCachedQSAVEProfile(args.m_chainparams)}; // QSAVE
+    const int qsave_next_height{m_active_chainstate.m_chain.Height() + 1}; // QSAVE: tip+1
+    // QSAVE: single height source — pass the Consensus
+    // ::Params activation height so relay policy agrees with consensus/RPC.
+    // QSAVE: the relay-policy helpers below compare the next height
+    // with an "optional height". Give them the real height only when the one
+    // stage gate says the optional stage applies to the next block on this
+    // chain; otherwise the never-active value, so policy agrees with consensus
+    // under every activation mode.
+    const int qsave_optional_height{
+        ResolveQSAVEDeployment(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, qsave_profile).optional_active
+            ? args.m_chainparams.GetConsensus().qsave_optional_spend_height
+            : std::numeric_limits<int>::max()};
     if (m_pool.m_opts.require_standard && !IsStandardTx(tx, m_pool.m_opts.max_datacarrier_bytes, m_pool.m_opts.permit_bare_multisig, m_pool.m_opts.dust_relay_feerate, reason)) {
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, reason);
+    }
+
+    // QSAVE: carrier standardness. Runs as a MemPoolAccept policy
+    // step (here, where chain/profile context is available) with the generic
+    // OP_RETURN/NULL_DATA policy in IsStandardTx left unchanged above. Enforces the
+    // profile's carrier-count / chunk-payload / bundle-size policy ceilings and the
+    // -qsavecarrier=0 toggle once the carrier magic is a reserved namespace at tip+1.
+    // Out of window / no profile -> returns true. Failure -> TX_NOT_STANDARD.
+    // QSAVE: these ceilings and the
+    // -qsavecarrier kill switch are DoS protections and must hold on
+    // -acceptnonstdtxn (require_standard=false) nodes too, so the step is not
+    // conditional on m_pool.m_opts.require_standard. It runs
+    // after IsStandardTx and before tx-size-small.
+    { // QSAVE: carrier standardness step
+        std::string qsave_reason; // QSAVE
+        if (!PolicyQSAVECarrierChecks(tx, qsave_profile ? &*qsave_profile : nullptr, qsave_next_height, qsave_optional_height, m_pool.m_opts.accept_qsave_carrier, qsave_reason)) { // QSAVE
+            return state.Invalid(TxValidationResult::TX_NOT_STANDARD, qsave_reason); // QSAVE: map carrier-standardness failure to TX_NOT_STANDARD
+        }
     }
 
     // Transactions smaller than 65 non-witness bytes are not relayed to mitigate CVE-2017-12842.
@@ -890,7 +1376,43 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return false; // state filled in by CheckTxInputs
     }
 
-    if (m_pool.m_opts.require_standard) {
+    // QSAVE, PROVISIONAL (the carrier is not final): the paired proof transaction.
+    // Whatever spends the carrier output of an unconfirmed spend must have the
+    // fixed proof-transaction shape; anything else can never be in a valid
+    // block and would leave the spend without its proof transaction. (A
+    // second well-shaped spender has the same txid as the first and is refused
+    // above as txn-same-nonwitness-data-in-mempool.)
+    const bool qsave_pair_active{
+        qsave_profile.has_value() && qsave_profile->carrier_kind == QSAVE::CarrierKind::PAIRED_PROOF_TX &&
+        qsave_profile->pair.has_value() &&
+        ResolveQSAVEDeployment(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, qsave_profile).optional_active}; // QSAVE: the one stage gate
+    bool qsave_has_pair_carrier_out{false};
+    if (qsave_pair_active) {
+        for (const CTxIn& txin : tx.vin) {
+            const Coin& coin = m_view.AccessCoin(txin.prevout);
+            if (coin.nHeight != MEMPOOL_HEIGHT || coin.out.scriptPubKey != qsave_profile->pair->carrier_script) continue;
+            if (!QSAVE::HasPairProofTxShape(tx, txin.prevout, *qsave_profile->pair)) {
+                return state.Invalid(TxValidationResult::TX_CONSENSUS, QSAVE::errors::QSAVE_PAIR_PROOF_TX_SHAPE);
+            }
+            ws.m_qsave_pair_proof = true;
+        }
+        qsave_has_pair_carrier_out = !tx.vout.empty() &&
+            tx.vout.back().scriptPubKey == qsave_profile->pair->carrier_script;
+    }
+
+    // The carrier policy step for a proof transaction (its witness holds the
+    // chunks). Like the step for outputs above, it holds with or without
+    // require_standard.
+    if (ws.m_qsave_pair_proof) {
+        std::string qsave_pair_reason;
+        if (!PolicyQSAVEPairProofChecks(tx, *qsave_profile, m_pool.m_opts.accept_qsave_carrier, qsave_pair_reason)) {
+            return state.Invalid(TxValidationResult::TX_NOT_STANDARD, qsave_pair_reason);
+        }
+    }
+
+    // Policy exception 1 of the pair: the proof transaction's input is an
+    // undefined witness version, which input standardness refuses.
+    if (m_pool.m_opts.require_standard && !ws.m_qsave_pair_proof) {
         state = ValidateInputsStandardness(tx, m_view);
         if (state.IsInvalid()) {
             return false;
@@ -927,9 +1449,20 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     ws.m_modified_fees = ws.m_tx_handle->GetModifiedFee();
 
     ws.m_vsize = ws.m_tx_handle->GetTxSize();
+    if (ws.m_qsave_pair_proof) ws.m_tx_handle->SetQsavePairProof(true); // QSAVE, PROVISIONAL
 
     // Enforces 0-fee for dust transactions, no incentive to be mined alone
-    if (m_pool.m_opts.require_standard) {
+    // Policy exception 2 of the pair: the zero-value carrier output is dust,
+    // and a transaction with dust must otherwise pay no fee. A spend whose
+    // only dust is its carrier output is let through; the output is spent by
+    // the proof transaction in the same package (CheckEphemeralSpends still
+    // requires that).
+    bool qsave_carrier_is_only_dust{false};
+    if (qsave_has_pair_carrier_out) {
+        const std::vector<uint32_t> dust{GetDust(*ptx, m_pool.m_opts.dust_relay_feerate)};
+        qsave_carrier_is_only_dust = dust.size() == 1 && dust[0] + 1 == ptx->vout.size();
+    }
+    if (m_pool.m_opts.require_standard && !qsave_carrier_is_only_dust) {
         if (!PreCheckEphemeralTx(*ptx, m_pool.m_opts.dust_relay_feerate, ws.m_base_fees, ws.m_modified_fees, state)) {
             return false; // state filled in by PreCheckEphemeralTx
         }
@@ -942,7 +1475,12 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // No individual transactions are allowed below the mempool min feerate except from disconnected
     // blocks and transactions in a package. Package transactions will be checked using package
     // feerate later.
-    if (!bypass_limits && !args.m_package_feerates && !CheckFeeRate(ws.m_vsize, ws.m_modified_fees, state)) return false;
+    // Policy exception 3 of the pair: the proof transaction pays no fee (it
+    // cannot: its input and its output are zero). Its size is charged to its
+    // spend, by the package feerate, or in PackageQSAVEChecks when feerates
+    // are checked per transaction.
+    if (!bypass_limits && !args.m_package_feerates && !ws.m_qsave_pair_proof &&
+        !CheckFeeRate(ws.m_vsize, ws.m_modified_fees, state)) return false;
 
     ws.m_iters_conflicting = m_pool.GetIterSet(ws.m_conflicts);
 
@@ -1102,7 +1640,12 @@ bool MemPoolAccept::PackageRBFChecks(const std::vector<CTransactionRef>& txns,
     // to be only paying anti-DoS fees
     const CFeeRate parent_feerate(parent_ws.m_modified_fees, parent_ws.m_vsize);
     const CFeeRate package_feerate(m_subpackage.m_total_modified_fees, m_subpackage.m_total_vsize);
-    if (package_feerate <= parent_feerate) {
+    // QSAVE, PROVISIONAL (the carrier is not final). Policy exception 5 of the pair:
+    // the rule below asks that the child pay for the package. A proof
+    // transaction pays nothing; the pair is one unit by the pairing rule, not
+    // by its feerates, so the rule is not applied to it. The anti-DoS fee
+    // rule above and the feerate-diagram rule below still are.
+    if (!child_ws.m_qsave_pair_proof && package_feerate <= parent_feerate) {
         return package_state.Invalid(PackageValidationResult::PCKG_POLICY,
                                      "package RBF failed: package feerate is less than or equal to parent feerate",
                                      strprintf("package feerate %s <= parent feerate is %s", package_feerate.ToString(), parent_feerate.ToString()));
@@ -1136,7 +1679,14 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
     const CTransaction& tx = *ws.m_ptx;
     TxValidationState& state = ws.m_state;
 
-    constexpr script_verify_flags scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    script_verify_flags scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    // QSAVE, PROVISIONAL (the carrier is not final). Policy exception 4 of the pair:
+    // the proof transaction spends an undefined witness version, which the
+    // standard flags discourage. PreChecks established that this transaction
+    // is a proof transaction in its fixed shape.
+    if (ws.m_qsave_pair_proof) {
+        scriptVerifyFlags = scriptVerifyFlags & ~script_verify_flags{SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM};
+    }
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -1182,6 +1732,272 @@ bool MemPoolAccept::ConsensusScriptChecks(const ATMPArgs& args, Workspace& ws)
         return Assume(false);
     }
 
+    return true;
+}
+
+// QSAVE: single-transaction consensus check. Phase A reads
+// spent outputs from m_view (the UTXO + mempool + temporary-coins view used by the
+// script checks) and Phase B verifies proofs. All gates evaluate for the next-block
+// target height (tip+1), matching CheckTxInputs(... Height()+1 ...) in PreChecks.
+bool MemPoolAccept::ConsensusQSAVEChecks(const ATMPArgs& args, Workspace& ws)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(m_pool.cs);
+    const CTransaction& tx = *ws.m_ptx;
+    TxValidationState& state = ws.m_state;
+
+    const std::optional<QSAVE::QSAVEProductionProfile>& profile{GetCachedQSAVEProfile(args.m_chainparams)};
+    // The mempool holds txs for the next block: evaluate for tip+1.
+    const int target_height{m_active_chainstate.m_chain.Height() + 1};
+    const QSAVE::DeploymentState dep{ResolveQSAVEDeployment(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, profile)}; // QSAVE: the one stage gate
+    if (!dep.optional_active) return true; // QSAVE not active for the target block
+
+    // QSAVE, PROVISIONAL (the carrier is not final): under the paired carrier a spend
+    // with a carrier output is accepted only together with its proof
+    // transaction, as a package. Alone it fails in a way the caller may
+    // reconsider (TX_RECONSIDERABLE), which is what lets the package logic,
+    // here and in peer-to-peer relay, try it again with its child.
+    if (profile->carrier_kind == QSAVE::CarrierKind::PAIRED_PROOF_TX) {
+        if (ws.m_qsave_pair_proof) {
+            // A proof transaction whose spend is already in the mempool. The
+            // spend is never there without its proof transaction, so this is
+            // not reachable; fail closed.
+            return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, QSAVE::errors::QSAVE_PAIR_SPEND_MISSING);
+        }
+        bool has_carrier_out{false};
+        const char* pair_reason{nullptr};
+        if (!QSAVE::CheckPairCarrierOutputs(tx, *profile, has_carrier_out, pair_reason)) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, pair_reason);
+        }
+        if (has_carrier_out) {
+            return state.Invalid(TxValidationResult::TX_RECONSIDERABLE, QSAVE::errors::QSAVE_PAIR_PROOF_TX_MISSING,
+                                 "a spend with a carrier output is accepted only with its proof transaction");
+        }
+    }
+
+    // PROVISIONAL, one switch. Under "relay-only before
+    // enforcement" a failure below the mandatory height is a relay-policy
+    // refusal, not a consensus one: the same reason, classed as non-standard.
+    const bool relay_only_stage{!dep.mandatory_active &&
+        profile->optional_stage_mode == QSAVE::OptionalStageMode::RELAY_ONLY_BEFORE_ENFORCEMENT};
+    const auto as_policy = [&state, relay_only_stage]() {
+        if (relay_only_stage && state.GetResult() == TxValidationResult::TX_CONSENSUS) {
+            const std::string reason{state.GetRejectReason()};
+            const std::string debug{state.GetDebugMessage()};
+            state = TxValidationState{};
+            state.Invalid(TxValidationResult::TX_NOT_STANDARD, reason, debug);
+        }
+        return false;
+    };
+
+
+    // Phase A: structure + cost. Sources prevout data from m_view.
+    std::optional<QSAVE::PendingVerify> job;
+    int64_t cost = 0;
+    QSAVE::ChainContext qsave_chain_ctx; // QSAVE: the pool state, the registry in force and the anchor index of this chainstate
+    qsave_chain_ctx.pool_state = &m_active_chainstate.CoinsDB().QsavePoolState();
+    qsave_chain_ctx.lane = QSAVE::registered::LaneContext{RegisteredRouteRegistry(args.m_chainparams), &m_active_chainstate.CoinsDB().QsaveAnchors()};
+    if (!QSAVE::CheckQSAVEStructureAndCost(tx, m_view, target_height, dep, *profile, state, job, cost, /*proof_tx=*/nullptr, &qsave_chain_ctx)) {
+        return as_policy(); // state filled in by Phase A with the reject reason
+    }
+    ws.m_tx_handle->SetQsavePoolReleased(QsavePoolReleased(job));
+    // Per-transaction policy cost ceiling at admission:
+    // before the cost is recorded and before any proof is verified.
+    if (!QSAVE::CheckQSAVEPolicyCost(cost, *profile, state)) {
+        return false;
+    }
+    // QSAVE: record the Phase-A computed cost on the staged mempool entry so the
+    // BlockAssembler per-chunk/per-block accounting reads a nonzero datum.
+    // Keyed to the tip+1 profile already resolved above.
+    ws.m_tx_handle->SetQsaveVerifyCost(cost); // QSAVE: populate entry verify cost at admission
+    if (!job) return true; // nothing to verify (e.g. optional stage, no carrier)
+
+    // Phase B: proof verification using the Phase-A spent-output snapshot.
+    // QSAVE integration: a result that was valid is remembered, keyed by the
+    // wtxid of the spend (under the OP_RETURN carrier the bundle is in the
+    // spend itself; there is no proof transaction on this path).
+    const bool qsave_cacheable{QsaveJobCacheable(*job)};
+    const uint256 qsave_cache_key{qsave_cacheable ? node::GetQSAVEProofCache().Key(QsaveProfileDomain(*profile), tx, nullptr) : uint256{}};
+    if (qsave_cacheable && node::GetQSAVEProofCache().Contains(qsave_cache_key)) return true;
+    const QSAVE::IQSAVEVerifierRegistry& verifiers{QSAVE::GetGlobalQSAVEVerifierRegistry()};
+    if (!QSAVE::VerifyQSAVEProofs(*job, tx, *profile, verifiers, state)) {
+        return as_policy(); // state filled in (e.g. qsave-proof-invalid / qsave-script-witness-mismatch)
+    }
+    if (qsave_cacheable) node::GetQSAVEProofCache().Insert(qsave_cache_key);
+    return true;
+}
+
+// QSAVE: package consensus check. Runs the whole
+// QSAVE pipeline (per-tx Phase A + per-package cost + per-tx Phase B) over the
+// package workspaces against the package-augmented coins view (m_view) for the
+// tip+1 target height, BEFORE any irreversible mempool mutation. A QSAVE failure
+// returns the per-tx qsave-* reason via package_state/results without applying the
+// changeset, so an invalid-proof (or RBF-replacement) package leaves the mempool
+// unchanged.
+bool MemPoolAccept::PackageQSAVEChecks(const ATMPArgs& args, std::vector<Workspace>& workspaces,
+                                       PackageValidationState& package_state,
+                                       std::map<Wtxid, MempoolAcceptResult>& results)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(m_pool.cs);
+
+    const std::optional<QSAVE::QSAVEProductionProfile>& profile{GetCachedQSAVEProfile(args.m_chainparams)};
+    const int target_height{m_active_chainstate.m_chain.Height() + 1};
+    const QSAVE::DeploymentState dep{ResolveQSAVEDeployment(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, profile)}; // QSAVE: the one stage gate
+    if (!dep.optional_active) return true; // QSAVE not active for the target block
+
+    const QSAVE::IQSAVEVerifierRegistry& verifiers{QSAVE::GetGlobalQSAVEVerifierRegistry()};
+    int64_t package_qsave_cost = 0;
+    // QSAVE integration (registered route): the registry in force and this
+    // chainstate's anchor index, for a bundle of the registered lane.
+    const QSAVE::registered::LaneContext qsave_lane_ctx{RegisteredRouteRegistry(args.m_chainparams), &m_active_chainstate.CoinsDB().QsaveAnchors()};
+
+    // QSAVE, PROVISIONAL (the carrier is not final): find the pairs inside the
+    // package. A proof transaction is checked through its spend and is not
+    // classified itself.
+    const bool pair_carrier{profile->carrier_kind == QSAVE::CarrierKind::PAIRED_PROOF_TX};
+    std::map<Txid, const Workspace*> pair_proof_by_spend;
+    if (pair_carrier) {
+        std::set<Txid> package_txids;
+        for (const Workspace& ws : workspaces) package_txids.insert(ws.m_ptx->GetHash());
+        for (Workspace& ws : workspaces) {
+            if (!ws.m_qsave_pair_proof) continue;
+            const Txid& spend_txid{ws.m_ptx->vin[0].prevout.hash};
+            if (!package_txids.contains(spend_txid)) {
+                ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, QSAVE::errors::QSAVE_PAIR_SPEND_MISSING);
+                package_state.Invalid(PackageValidationResult::PCKG_TX, "transaction failed");
+                results.emplace(ws.m_ptx->GetWitnessHash(), MempoolAcceptResult::Failure(ws.m_state));
+                return false;
+            }
+            pair_proof_by_spend.emplace(spend_txid, &ws);
+        }
+    }
+
+    // QSAVE.
+    // How a failure of a spend is recorded once its proof transaction is in
+    // hand. The failure is then a fact about the pair, and what failed is
+    // carried by the proof transaction: anyone can attach a failing proof
+    // transaction of the right shape to another person's spend. Recorded
+    // against the spend as found (TX_CONSENSUS), the spend's wtxid entered the
+    // peer logic's non-reconsiderable reject filter and the owner's own valid
+    // pair was dropped on arrival until the next block. So: the failure as
+    // found goes to the proof transaction's wtxid, and the spend gets the same
+    // reason as TX_RECONSIDERABLE, which lets it be validated again with
+    // another proof transaction.
+    const auto record_failure = [&results](Workspace& ws, const Workspace* proof_ws) {
+        if (proof_ws != nullptr) {
+            results.emplace(proof_ws->m_ptx->GetWitnessHash(), MempoolAcceptResult::Failure(ws.m_state));
+            TxValidationState reconsiderable;
+            reconsiderable.Invalid(TxValidationResult::TX_RECONSIDERABLE, ws.m_state.GetRejectReason(), ws.m_state.GetDebugMessage());
+            ws.m_state = reconsiderable;
+        }
+        results.emplace(ws.m_ptx->GetWitnessHash(), MempoolAcceptResult::Failure(ws.m_state));
+    };
+
+    //! A Phase-B job of the package, kept until Phase A of every transaction is done.
+    struct DeferredProof {
+        Workspace* ws;
+        const Workspace* proof_ws;
+        const CTransaction* proof_tx;
+        QSAVE::PendingVerify job;
+    };
+    std::vector<DeferredProof> deferred;
+
+    for (Workspace& ws : workspaces) {
+        const CTransaction& tx = *ws.m_ptx;
+        TxValidationState& state = ws.m_state;
+
+        const CTransaction* pair_proof_tx{nullptr};
+        const Workspace* pair_proof_ws{nullptr};
+        if (pair_carrier) {
+            if (ws.m_qsave_pair_proof) {
+                ws.m_tx_handle->SetQsaveVerifyCost(0);
+                continue;
+            }
+            bool has_carrier_out{false};
+            const char* pair_reason{nullptr};
+            if (!QSAVE::CheckPairCarrierOutputs(tx, *profile, has_carrier_out, pair_reason)) {
+                state.Invalid(TxValidationResult::TX_CONSENSUS, pair_reason);
+                package_state.Invalid(PackageValidationResult::PCKG_TX, "transaction failed");
+                results.emplace(ws.m_ptx->GetWitnessHash(), MempoolAcceptResult::Failure(state));
+                return false;
+            }
+            if (has_carrier_out) {
+                const auto it{pair_proof_by_spend.find(tx.GetHash())};
+                if (it == pair_proof_by_spend.end()) {
+                    state.Invalid(TxValidationResult::TX_RECONSIDERABLE, QSAVE::errors::QSAVE_PAIR_PROOF_TX_MISSING,
+                                  "a spend with a carrier output is accepted only with its proof transaction");
+                    package_state.Invalid(PackageValidationResult::PCKG_TX, "transaction failed");
+                    results.emplace(ws.m_ptx->GetWitnessHash(), MempoolAcceptResult::Failure(state));
+                    return false;
+                }
+                pair_proof_tx = it->second->m_ptx.get();
+                pair_proof_ws = it->second;
+                // Where feerates are checked per transaction (test accept),
+                // the spend pays for its proof transaction as well.
+                if (!args.m_bypass_limits && !args.m_package_feerates &&
+                    !CheckFeeRate(ws.m_vsize + it->second->m_vsize,
+                                  ws.m_modified_fees + it->second->m_modified_fees, state)) {
+                    package_state.Invalid(PackageValidationResult::PCKG_TX, "transaction failed");
+                    results.emplace(ws.m_ptx->GetWitnessHash(), MempoolAcceptResult::Failure(state));
+                    return false;
+                }
+            }
+        }
+
+        // Phase A: structure + cost (m_view already holds package + mempool coins).
+        std::optional<QSAVE::PendingVerify> job;
+        int64_t cost = 0;
+        QSAVE::ChainContext qsave_chain_ctx; // QSAVE: the pool state, the registry in force and the anchor index of this chainstate
+        qsave_chain_ctx.pool_state = &m_active_chainstate.CoinsDB().QsavePoolState();
+        qsave_chain_ctx.lane = QSAVE::registered::LaneContext{RegisteredRouteRegistry(args.m_chainparams), &m_active_chainstate.CoinsDB().QsaveAnchors()};
+        if (!QSAVE::CheckQSAVEStructureAndCost(tx, m_view, target_height, dep, *profile, state, job, cost, pair_proof_tx, &qsave_chain_ctx)) {
+            package_state.Invalid(PackageValidationResult::PCKG_TX, "transaction failed");
+            record_failure(ws, pair_proof_ws);
+            return false;
+        }
+        ws.m_tx_handle->SetQsavePoolReleased(QsavePoolReleased(job));
+        // Per-transaction policy cost ceiling, as on the single-transaction path.
+        if (!QSAVE::CheckQSAVEPolicyCost(cost, *profile, state)) {
+            package_state.Invalid(PackageValidationResult::PCKG_POLICY, "transaction qsave cost exceeded");
+            record_failure(ws, pair_proof_ws);
+            return false;
+        }
+        // QSAVE: record the Phase-A computed cost on this tx's staged entry so the
+        // BlockAssembler per-chunk/per-block accounting is non-inert.
+        ws.m_tx_handle->SetQsaveVerifyCost(cost); // QSAVE: populate entry verify cost at admission
+        // Per-package cost ceiling (height/profile known here, unlike context-free IsWellFormedPackage).
+        package_qsave_cost += cost;
+        if (package_qsave_cost > profile->policy_limits.max_verify_cost_per_package) {
+            state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, QSAVE::errors::PACKAGE_QSAVE_COST_EXCEEDED,
+                          "too much QSAVE verify cost in package");
+            package_state.Invalid(PackageValidationResult::PCKG_POLICY, "package qsave cost exceeded");
+            record_failure(ws, pair_proof_ws);
+            return false;
+        }
+        if (!job) continue; // no proof to verify for this tx
+        deferred.push_back(DeferredProof{&ws, pair_proof_ws, pair_proof_tx, std::move(*job)});
+    }
+
+    // Phase B, for the whole package, after Phase A and the cost ceilings of
+    // every transaction of it, so that no proof is verified for a package
+    // whose last transaction fails Phase A or takes the package over its cost
+    // ceiling. A block does it in this order too (ConnectBlock: Phase A and
+    // the block cost, then the proofs).
+    // QSAVE integration: valid results are remembered by the wtxids of the
+    // spend and of its proof transaction (node/qsave_proof_cache.h).
+    for (DeferredProof& d : deferred) {
+        const CTransaction& tx = *d.ws->m_ptx;
+        const bool qsave_cacheable{QsaveJobCacheable(d.job)};
+        const uint256 qsave_cache_key{qsave_cacheable ? node::GetQSAVEProofCache().Key(QsaveProfileDomain(*profile), tx, d.proof_tx) : uint256{}};
+        if (qsave_cacheable && node::GetQSAVEProofCache().Contains(qsave_cache_key)) continue;
+        if (!QSAVE::VerifyQSAVEProofs(d.job, tx, *profile, verifiers, d.ws->m_state)) {
+            package_state.Invalid(PackageValidationResult::PCKG_TX, "transaction failed");
+            record_failure(*d.ws, d.proof_ws);
+            return false;
+        }
+        if (qsave_cacheable) node::GetQSAVEProofCache().Insert(qsave_cache_key);
+    }
     return true;
 }
 
@@ -1371,7 +2187,7 @@ MempoolAcceptResult MemPoolAccept::AcceptSingleTransactionInternal(const CTransa
 
     if (!args.m_bypass_limits && m_pool.m_opts.require_standard) {
         Wtxid dummy_wtxid;
-        if (!CheckEphemeralSpends(/*package=*/{ptx}, m_pool.m_opts.dust_relay_feerate, m_pool, ws.m_state, dummy_wtxid)) {
+        if (!CheckEphemeralSpends(/*package=*/{ptx}, m_pool.m_opts.dust_relay_feerate, m_pool, ws.m_state, dummy_wtxid, QsavePairCarrierScript(args))) {
             return MempoolAcceptResult::Failure(ws.m_state);
         }
     }
@@ -1381,6 +2197,11 @@ MempoolAcceptResult MemPoolAccept::AcceptSingleTransactionInternal(const CTransa
     if (!PolicyScriptChecks(args, ws)) return MempoolAcceptResult::Failure(ws.m_state);
 
     if (!ConsensusScriptChecks(args, ws)) return MempoolAcceptResult::Failure(ws.m_state);
+
+    // QSAVE: single-tx consensus QSAVE check. After
+    // ConsensusScriptChecks (first factor) and before the m_test_accept return so
+    // testmempoolaccept surfaces precise qsave-* reasons. Evaluates for tip+1.
+    if (!ConsensusQSAVEChecks(args, ws)) return MempoolAcceptResult::Failure(ws.m_state);
 
     const CFeeRate effective_feerate{ws.m_modified_fees, static_cast<int32_t>(ws.m_vsize)};
     // Tx was accepted, but not added
@@ -1525,12 +2346,32 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactionsInternal(con
     if (m_pool.m_opts.require_standard) {
         TxValidationState child_state;
         Wtxid child_wtxid;
-        if (!CheckEphemeralSpends(txns, m_pool.m_opts.dust_relay_feerate, m_pool, child_state, child_wtxid)) {
+        if (!CheckEphemeralSpends(txns, m_pool.m_opts.dust_relay_feerate, m_pool, child_state, child_wtxid, QsavePairCarrierScript(args))) {
             package_state.Invalid(PackageValidationResult::PCKG_TX, "unspent-dust");
             results.emplace(child_wtxid, MempoolAcceptResult::Failure(child_state));
             return PackageMempoolAcceptResult(package_state, std::move(results));
         }
     }
+
+    // QSAVE: whether the package QSAVE checks below have anything to check for
+    // the next block. With no profile loaded, or before the optional height,
+    // they return at once, and this function must then behave exactly as
+    // upstream's (testmempoolaccept keeps the results of the transactions
+    // before a script failure).
+    const bool qsave_checks_in_force{[&]() EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+        const std::optional<QSAVE::QSAVEProductionProfile>& qsave_profile{GetCachedQSAVEProfile(args.m_chainparams)};
+        return ResolveQSAVEDeployment(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, qsave_profile).optional_active;
+    }()};
+    const auto emplace_test_accept_success = [&](Workspace& ws) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs) {
+        const auto effective_feerate = args.m_package_feerates ? ws.m_package_feerate :
+            CFeeRate{ws.m_modified_fees, static_cast<int32_t>(ws.m_vsize)};
+        const auto effective_feerate_wtxids = args.m_package_feerates ? all_package_wtxids :
+            std::vector<Wtxid>{ws.m_ptx->GetWitnessHash()};
+        results.emplace(ws.m_ptx->GetWitnessHash(),
+                        MempoolAcceptResult::Success(std::move(m_subpackage.m_replaced_transactions),
+                                                     ws.m_vsize, ws.m_base_fees, effective_feerate,
+                                                     effective_feerate_wtxids));
+    };
 
     for (Workspace& ws : workspaces) {
         ws.m_package_feerate = package_feerate;
@@ -1540,19 +2381,32 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactionsInternal(con
             results.emplace(ws.m_ptx->GetWitnessHash(), MempoolAcceptResult::Failure(ws.m_state));
             return PackageMempoolAcceptResult(package_state, std::move(results));
         }
-        if (args.m_test_accept) {
-            const auto effective_feerate = args.m_package_feerates ? ws.m_package_feerate :
-                CFeeRate{ws.m_modified_fees, static_cast<int32_t>(ws.m_vsize)};
-            const auto effective_feerate_wtxids = args.m_package_feerates ? all_package_wtxids :
-                std::vector<Wtxid>{ws.m_ptx->GetWitnessHash()};
-            results.emplace(ws.m_ptx->GetWitnessHash(),
-                            MempoolAcceptResult::Success(std::move(m_subpackage.m_replaced_transactions),
-                                                         ws.m_vsize, ws.m_base_fees, effective_feerate,
-                                                         effective_feerate_wtxids));
-        }
+        // Upstream records a test-accept success here, per transaction. With a
+        // QSAVE stage in force it is recorded BELOW
+        // PackageQSAVEChecks instead: a success recorded here would be
+        // premature for a transaction that precedes a later QSAVE failure.
+        if (args.m_test_accept && !qsave_checks_in_force) emplace_test_accept_success(ws);
     }
 
-    if (args.m_test_accept) return PackageMempoolAcceptResult(package_state, std::move(results));
+    // QSAVE: package consensus QSAVE checks. Runs
+    // per-tx Phase A + per-package cost + per-tx Phase B AFTER the per-tx
+    // PolicyScriptChecks above and BEFORE both the m_test_accept return below and
+    // SubmitPackage/FinalizeSubpackage — i.e. before any irreversible mempool
+    // mutation. Phase B needs only the coins view + Phase-A snapshots (not mempool
+    // membership), so no rollback machinery is required, and an invalid-proof
+    // package (incl. an RBF-replacement package) is rejected before the changeset
+    // is applied (replaced tx not evicted, no consensus-invalid tx left resident).
+    if (!PackageQSAVEChecks(args, workspaces, package_state, results)) {
+        // package_state/results filled in by PackageQSAVEChecks.
+        return PackageMempoolAcceptResult(package_state, std::move(results));
+    }
+
+    if (args.m_test_accept) {
+        if (qsave_checks_in_force) {
+            for (Workspace& ws : workspaces) emplace_test_accept_success(ws);
+        }
+        return PackageMempoolAcceptResult(package_state, std::move(results));
+    }
 
     if (!SubmitPackage(args, workspaces, package_state, results)) {
         // PackageValidationState filled in by SubmitPackage().
@@ -1801,6 +2655,27 @@ MempoolAcceptResult AcceptToMemoryPool(Chainstate& active_chainstate, const CTra
     BlockValidationState state_dummy;
     active_chainstate.FlushStateToDisk(state_dummy, FlushStateMode::PERIODIC);
     return result;
+}
+
+bool AcceptQSAVEPairToMemoryPool(Chainstate& active_chainstate, const CTransactionRef& spend,
+                                 const CTransactionRef& proof, int64_t accept_time, bool bypass_limits)
+{
+    AssertLockHeld(::cs_main);
+    assert(active_chainstate.GetMempool() != nullptr);
+    CTxMemPool& pool{*active_chainstate.GetMempool()};
+    const CChainParams& chainparams{active_chainstate.m_chainman.GetParams()};
+    std::vector<COutPoint> coins_to_uncache;
+    auto args = MemPoolAccept::ATMPArgs::QsavePairReadd(chainparams, accept_time, bypass_limits, coins_to_uncache);
+    const PackageMempoolAcceptResult result{
+        MemPoolAccept(pool, active_chainstate).AcceptMultipleTransactionsAndCleanup({spend, proof}, args)};
+    if (result.m_state.IsInvalid()) {
+        for (const COutPoint& outpoint : coins_to_uncache) {
+            active_chainstate.CoinsTip().Uncache(outpoint);
+        }
+    } else if (!bypass_limits) {
+        LimitMempoolSize(pool, active_chainstate.CoinsTip());
+    }
+    return pool.exists(spend->GetHash()) && pool.exists(proof->GetHash());
 }
 
 PackageMempoolAcceptResult ProcessNewPackage(Chainstate& active_chainstate, CTxMemPool& pool,
@@ -2518,6 +3393,57 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     CAmount nFees = 0;
     int nInputs = 0;
     int64_t nSigOpsCost = 0;
+    // QSAVE: resolve the deployment stage/profile for THIS block (`pindex`), never
+    // the tip. Accumulate per-block verify cost (modeled on nSigOpsCost /
+    // MAX_BLOCK_SIGOPS_COST) and collect Phase-B jobs while fScriptChecks.
+    const std::optional<QSAVE::QSAVEProductionProfile>& qsave_profile{GetCachedQSAVEProfile(params)};
+    QSAVE::DeploymentState qsave_dep{ResolveQSAVEDeployment(pindex->pprev, m_chainman, qsave_profile)}; // QSAVE: the one stage gate, for THIS block's own ancestors
+    // PROVISIONAL, one switch. Under "relay-only before
+    // enforcement" a block below the mandatory height is held to no QSAVE
+    // rule: for block validation the optional window does not exist. The
+    // mempool keeps the rules there as relay policy (MemPoolAccept).
+    if (qsave_profile.has_value() && !qsave_dep.mandatory_active &&
+        qsave_profile->optional_stage_mode == QSAVE::OptionalStageMode::RELAY_ONLY_BEFORE_ENFORCEMENT) {
+        qsave_dep.optional_active = false;
+    }
+    int64_t nBlockQsaveVerifyCost = 0;
+    std::vector<QsaveBlockJob> qsave_jobs;
+    // QSAVE (recovery pool state, PROVISIONAL; behind switches). The table holds
+    // what every block up to this block's parent recorded (ConnectTip applies
+    // a block's effects only after the block has connected), and every read
+    // is by height, so a transaction here is checked against the state the
+    // parent left. What this block's own pool transactions do is collected in
+    // transaction order and handed to ConnectTip.
+    QSAVE::ChainContext qsave_chain_ctx;
+    qsave_chain_ctx.pool_state = &CoinsDB().QsavePoolState();
+    // QSAVE integration (registered route): the registry in force and this
+    // chainstate's anchor index. The index holds the records of every block up
+    // to this block's parent (ConnectTip adds a block's records only after the
+    // block has connected), and step 5 of the verifier requires a record's
+    // anchor to be below the spend height, so a record mined at or after this
+    // block's height is never a factor here whatever the index holds.
+    qsave_chain_ctx.lane = QSAVE::registered::LaneContext{RegisteredRouteRegistry(params), &CoinsDB().QsaveAnchors()};
+    QSAVE::recovery::PoolBlockEffects qsave_pool_effects;
+    m_qsave_pool_effects = {};
+    // QSAVE, PROVISIONAL (the carrier is not final): under the paired-proof-transaction
+    // carrier, find the block's pairs before any transaction is connected
+    // (pair.h rules 1 to 4, the part that needs no coin view). A spend then
+    // reads its bundle from its proof transaction's witness; the proof
+    // transaction itself is not classified, because it moves no value and
+    // everything about it is fixed by the pairing rules.
+    QSAVE::BlockPairing qsave_pairing;
+    const bool qsave_pair_active{qsave_dep.optional_active && qsave_profile.has_value() &&
+                                 qsave_profile->carrier_kind == QSAVE::CarrierKind::PAIRED_PROOF_TX};
+    if (qsave_pair_active) {
+        const char* pair_reason{nullptr};
+        size_t pair_bad_index{0};
+        if (!QSAVE::CheckBlockPairing(block.vtx, *qsave_profile, qsave_pairing, pair_reason, pair_bad_index)) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, pair_reason,
+                          "in transaction " + block.vtx[pair_bad_index]->GetHash().ToString());
+            LogInfo("Block validation error: %s", state.ToString());
+            return false;
+        }
+    }
     blockundo.vtxundo.reserve(block.vtx.size() - 1);
     for (unsigned int i = 0; i < block.vtx.size(); i++)
     {
@@ -2591,6 +3517,62 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
             }
         }
 
+        // QSAVE: Phase A (structural + cost). Runs for
+        // every non-coinbase tx whenever QSAVE is active for `pindex`, independent
+        // of fScriptChecks (cheap deterministic consensus check). MUST run here,
+        // BEFORE UpdateCoins below, so it can snapshot each in-scope input's spent
+        // CTxOut from the still-unspent `view`. The Phase-B
+        // job is collected only when fScriptChecks (assumevalid range skips Phase B).
+        const bool qsave_is_proof_tx{qsave_pair_active && qsave_pairing.spend_of[i] != -1};
+        if (!tx.IsCoinBase() && qsave_dep.optional_active && !qsave_is_proof_tx) {
+            TxValidationState tx_state;
+            std::optional<QSAVE::PendingVerify> qsave_job;
+            int64_t qsave_cost = 0;
+            const CTransaction* qsave_proof_tx{
+                (qsave_pair_active && qsave_pairing.proof_of[i] != -1)
+                    ? block.vtx[qsave_pairing.proof_of[i]].get() : nullptr};
+            if (!QSAVE::CheckQSAVEStructureAndCost(tx, view, pindex->nHeight, qsave_dep, *qsave_profile,
+                                                   tx_state, qsave_job, qsave_cost, qsave_proof_tx, &qsave_chain_ctx)) {
+                // Any transaction validation failure in ConnectBlock is a block consensus failure.
+                state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                              tx_state.GetRejectReason(),
+                              tx_state.GetDebugMessage() + " in transaction " + tx.GetHash().ToString());
+                break;
+            }
+            // Per-block QSAVE verify-cost ceiling (model: nSigOpsCost / MAX_BLOCK_SIGOPS_COST above).
+            nBlockQsaveVerifyCost += qsave_cost;
+            if (!QSAVE::CheckQSAVEBlockCost(nBlockQsaveVerifyCost, *qsave_profile, state)) {
+                break;
+            }
+            // QSAVE (recovery pool state): this transaction's effects, and the
+            // rate limit over the block so far (each transaction was checked
+            // alone above; two can be within the limit alone and not together).
+            if (qsave_job && qsave_job->recovery_items) {
+                const QSAVE::recovery::PoolBlockEffects& fx{qsave_job->recovery_items->effects};
+                qsave_pool_effects.removals.insert(qsave_pool_effects.removals.end(), fx.removals.begin(), fx.removals.end());
+                qsave_pool_effects.released.insert(qsave_pool_effects.released.end(), fx.released.begin(), fx.released.end());
+                if (!fx.released.empty() && qsave_profile->recovery.has_value() &&
+                    !QSAVE::recovery::CheckPoolBlockRate(*qsave_profile->recovery, qsave_chain_ctx.pool_state, pindex->nHeight, qsave_pool_effects)) {
+                    state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, QSAVE::errors::QSAVE_POOL_RATE_LIMIT,
+                                  "the block's pool transactions together exceed the rate limit, at transaction " + tx.GetHash().ToString());
+                    break;
+                }
+            }
+            // Defer expensive Phase-B proof verification until after control->Complete()
+            // confirms first-factor script checks passed. Skip Phase B
+            // when script verification is skipped (assumevalid range).
+            if (qsave_job && fScriptChecks) {
+                QsaveBlockJob block_job;
+                block_job.tx_index = i;
+                block_job.cacheable = QsaveJobCacheable(*qsave_job);
+                if (block_job.cacheable) {
+                    block_job.cache_key = node::GetQSAVEProofCache().Key(QsaveProfileDomain(*qsave_profile), tx, qsave_proof_tx);
+                }
+                block_job.job = std::move(*qsave_job);
+                qsave_jobs.push_back(std::move(block_job));
+            }
+        }
+
         CTxUndo undoDummy;
         if (i > 0) {
             blockundo.vtxundo.emplace_back();
@@ -2620,6 +3602,44 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         LogInfo("Block validation error: %s", state.ToString());
         return false;
     }
+
+    // QSAVE: Phase B (proof verification). Runs only here,
+    // AFTER control->Complete() (when threaded) has confirmed all first-factor
+    // script checks passed and after the per-block cost was confirmed
+    // in-budget in Phase A. When the check queue has no threads, the
+    // checks ran inline above and `control` is absent; either way Phase B runs
+    // here unconditionally over the collected jobs. Jobs are only collected when
+    // fScriptChecks, so Phase B is skipped in the assumevalid range. Each
+    // job uses its Phase-A spent-output snapshot, not the (now UpdateCoins-mutated)
+    // live view.
+    if (!qsave_jobs.empty()) {
+        // QSAVE integration: the jobs are independent (each has its own
+        // Phase-A snapshot and none reads the view), so they are verified in
+        // parallel. The verdict and the reject reason do not depend on the
+        // thread count (VerifyQsaveBlockJobs). A job whose pair was verified at
+        // mempool admission is answered from the proof cache.
+        const int qsave_threads{GetQSAVEProofThreads() > 0 ? GetQSAVEProofThreads()
+                                                           : m_chainman.m_options.worker_threads_num + 1};
+        size_t qsave_failed{0};
+        TxValidationState tx_state;
+        bool qsave_system_error{false};
+        if (!VerifyQsaveBlockJobs(block, qsave_jobs, *qsave_profile, qsave_threads, qsave_failed, tx_state, qsave_system_error)) {
+            if (qsave_system_error) {
+                // No verdict on a proof (out of memory, above all), also when
+                // run again on one thread. The block is neither accepted nor
+                // marked invalid.
+                return FatalError(m_chainman.GetNotifications(), state,
+                                  Untranslated("QSAVE proof verification could not be completed (out of memory or a system error)"));
+            }
+            const CTransaction& tx = *(block.vtx[qsave_jobs[qsave_failed].tx_index]);
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                          tx_state.GetRejectReason(),
+                          tx_state.GetDebugMessage() + " in transaction " + tx.GetHash().ToString());
+            LogInfo("Block validation error: %s", state.ToString());
+            return false;
+        }
+    }
+
     const auto time_4{SteadyClock::now()};
     m_chainman.time_verify += time_4 - time_2;
     LogDebug(BCLog::BENCH, "    - Verify %u txins: %.2fms (%.3fms/txin) [%.2fs (%.2fms/blk)]\n", nInputs - 1,
@@ -2631,6 +3651,8 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     if (fJustCheck) {
         return true;
     }
+    // QSAVE (recovery pool state): the block is valid; ConnectTip applies this.
+    m_qsave_pool_effects = std::move(qsave_pool_effects);
 
     if (!m_blockman.WriteBlockUndo(blockundo, state, *pindex)) {
         return false;
@@ -2949,6 +3971,15 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
             return false;
         }
         view.Flush(/*reallocate_cache=*/false); // local CCoinsViewCache goes out of scope
+        // QSAVE (registered route): the block is fully disconnected; take its
+        // records out of the anchor index. The change is pending in memory and
+        // reaches disk with the coins, in the same database batch.
+        if (const auto registry{RegisteredRouteRegistry(m_chainman.GetParams())}) {
+            CoinsDB().QsaveAnchors().DisconnectBlock(block, pindexDelete->nHeight, *registry);
+        }
+        // QSAVE (recovery pool state): what the block recorded is undone, the
+        // same way and in the same database batch.
+        CoinsDB().QsavePoolState().DisconnectBlock(pindexDelete->nHeight);
     }
     LogDebug(BCLog::BENCH, "- Disconnect block: %.2fms\n",
              Ticks<MillisecondsDouble>(SteadyClock::now() - time_start));
@@ -3050,6 +4081,17 @@ bool Chainstate::ConnectTip(
                  Ticks<SecondsDouble>(m_chainman.time_connect_total),
                  Ticks<MillisecondsDouble>(m_chainman.time_connect_total) / m_chainman.num_blocks_total);
         view.Flush(/*reallocate_cache=*/false); // No need to reallocate since it only has capacity for 1 block
+        // QSAVE (registered route): the block is fully validated and applied;
+        // index its records. Not reached for a block that failed ConnectBlock,
+        // so such a block leaves no trace. The change is pending in memory and
+        // reaches disk with the coins, in the same database batch.
+        if (const auto registry{RegisteredRouteRegistry(m_chainman.GetParams())}) {
+            CoinsDB().QsaveAnchors().ConnectBlock(*block_to_connect, pindexNew->nHeight, *registry);
+        }
+        // QSAVE (recovery pool state): what the block's pool transactions do
+        // (collected by ConnectBlock above, which succeeded), the same way.
+        CoinsDB().QsavePoolState().ConnectBlock(m_qsave_pool_effects, pindexNew->nHeight);
+        m_qsave_pool_effects = {};
     }
     const auto time_4{SteadyClock::now()};
     m_chainman.time_flush += time_4 - time_3;
@@ -3257,6 +4299,15 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex&
         // any disconnected transactions back to the mempool.
         MaybeUpdateMempoolForReorg(disconnectpool, true);
     }
+
+    // QSAVE: activation-boundary mempool revalidation. After the tip is
+    // updated and the reorg mempool maintenance ran, evict any in-scope mempool
+    // entries that are now invalid under the QSAVE stage/profile for the NEXT block
+    // (tip+1), together with their descendants. This fires on every tip change and
+    // is the authoritative QSAVE-validity pass (the bare removeForBlock/removeForReorg
+    // hooks are insufficient); it runs before relay and before any template build.
+    if (m_mempool) RevalidateMempoolForQSAVE(this->m_chain.Height() + 1);
+
     if (m_mempool) m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1);
 
     CheckForkWarningConditions();
@@ -3579,6 +4630,15 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* const
         // keeping the mempool up to date is probably futile anyway).
         MaybeUpdateMempoolForReorg(disconnectpool, /* fAddToMempool = */ (++disconnected <= 10) && ret);
         if (!ret) return false;
+        // QSAVE: a transaction put back by an earlier step of this loop was
+        // checked against the tip of that step. A rule that depends on the
+        // height or on the recovery pool state (a release timelock, a removal
+        // recorded in the block just disconnected) may no longer hold at the
+        // tip now, and ActivateBestChain, which runs this pass after every
+        // step, connects nothing after a manual invalidation. Without it the
+        // transaction would stay and the next block template would fail its
+        // own validity check. Mempool only; no consensus rule.
+        if (m_mempool) RevalidateMempoolForQSAVE(m_chain.Height() + 1);
         CBlockIndex* new_tip{m_chain.Tip()};
         assert(disconnected_tip->pprev == new_tip);
 
@@ -4764,6 +5824,67 @@ bool Chainstate::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& in
     return true;
 }
 
+bool Chainstate::SyncQsaveAnchorIndex(std::string& error, bool drop_table_if_no_registry)
+{
+    LOCK(cs_main);
+    error.clear();
+    CCoinsViewDB& db = this->CoinsDB();
+    const std::shared_ptr<const QSAVE::registered::Registry> registry{RegisteredRouteRegistry(m_chainman.GetParams())};
+    const std::optional<QSAVE::registered::AnchorMarker> marker{db.ReadQsaveAnchorMarker()};
+    if (!registry) {
+        if (marker && !drop_table_if_no_registry) {
+            error = strprintf("this chainstate holds a registered-route anchor table built for registry %s, and no registry is in force. "
+                              "Start with that registry (-qsaveregistry and -qsaveregistryhash). To run without one, start once with "
+                              "-qsavedropanchortable, which erases the table; on a pruned node it cannot be rebuilt without -reindex.",
+                              marker->registry_hash.ToString());
+            return false;
+        }
+        if (marker) {
+            const size_t erased{db.QsaveReplaceTable(std::nullopt, nullptr)};
+            LogInfo("QSAVE registered route: no registry in force; erased the anchor table of an earlier run (%u records, registry %s)\n",
+                    erased, marker->registry_hash.ToString());
+        }
+        return true;
+    }
+    const QSAVE::registered::AnchorMarker want{registry->hash, 0};
+    if (marker && *marker == want) return true;
+
+    // Rebuild. First make sure every block that is needed is on disk, so that
+    // nothing is written unless the whole table can be.
+    const CBlockIndex* tip{m_chain.Tip()};
+    std::vector<const CBlockIndex*> needed;
+    for (int h = 1; tip != nullptr && h <= tip->nHeight; ++h) {
+        if (!registry->HeightWithinCutoff(h)) break; // heights are increasing; nothing above is indexed
+        const CBlockIndex* pindex{m_chain[h]};
+        if (pindex == nullptr || !(pindex->nStatus & BLOCK_HAVE_DATA)) {
+            error = strprintf("the registered-route anchor table has to be rebuilt for registry %s from blocks 1 to %d, but block %d is not on disk "
+                              "(this node is pruned or its block files are incomplete). Restart with -reindex to fetch the blocks again.",
+                              registry->hash.ToString(), std::min(tip->nHeight, registry->watermark_cutoff_height), h);
+            return false;
+        }
+        needed.push_back(pindex);
+    }
+    struct EmptyStore final : QSAVE::registered::AnchorStore {
+        std::optional<QSAVE::registered::Anchor> ReadAnchor(const uint256&) const override { return std::nullopt; }
+    } empty;
+    QSAVE::registered::AnchorIndex rebuilt{empty}; // over nothing: entries left on disk must not shadow the rebuild
+    size_t records{0};
+    for (const CBlockIndex* pindex : needed) {
+        CBlock block;
+        if (!m_blockman.ReadBlock(block, *pindex)) {
+            error = strprintf("the registered-route anchor table has to be rebuilt for registry %s, but block %d (%s) cannot be read from disk. "
+                              "Restart with -reindex to fetch the blocks again.",
+                              registry->hash.ToString(), pindex->nHeight, pindex->GetBlockHash().ToString());
+            return false;
+        }
+        records += rebuilt.ConnectBlock(block, pindex->nHeight, *registry);
+    }
+    const size_t erased{db.QsaveReplaceTable(want, &rebuilt)};
+    LogInfo("QSAVE registered route: anchor table rebuilt for registry %s from %u blocks: %u records (%u earlier entries erased; earlier marker: %s)\n",
+            registry->hash.ToString(), needed.size(), records, erased, marker ? marker->registry_hash.ToString() : "none");
+    return true;
+}
+
 bool Chainstate::ReplayBlocks()
 {
     LOCK(cs_main);
@@ -5593,6 +6714,19 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
 
         if (this->CurrentChainstate().m_from_snapshot_blockhash) {
             return util::Error{Untranslated("Can't activate a snapshot-based chainstate more than once")};
+        }
+        // QSAVE (registered route): see QSAVE_REFUSE_SNAPSHOT_ON_QSAVE_CHAIN.
+        if (QSAVE_REFUSE_SNAPSHOT_ON_QSAVE_CHAIN) {
+            if (RegisteredRouteRegistry(GetParams())) {
+                return util::Error{Untranslated("A UTXO snapshot cannot be loaded on this chain: the snapshot does not carry the registered-route anchor index")};
+            }
+            // QSAVE (recovery pool state): the same, when a rule of the pool's
+            // control structure reads state a snapshot does not carry.
+            if (const auto& qsave_snapshot_profile{GetCachedQSAVEProfile(GetParams())};
+                qsave_snapshot_profile && qsave_snapshot_profile->recovery.has_value() &&
+                qsave_snapshot_profile->recovery->control.NeedsPoolState()) {
+                return util::Error{Untranslated("A UTXO snapshot cannot be loaded on this chain: the snapshot does not carry the recovery pool state")};
+            }
         }
         if (!GetParams().AssumeutxoForBlockhash(base_blockhash).has_value()) {
             auto available_heights = GetParams().GetAvailableSnapshotHeights();

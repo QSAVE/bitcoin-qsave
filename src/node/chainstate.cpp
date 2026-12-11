@@ -124,6 +124,13 @@ static ChainstateLoadResult CompleteChainstateInitialization(
             }
             assert(chainstate->m_chain.Tip() != nullptr);
         }
+
+        // QSAVE (registered route): bring the anchor table into line with the
+        // registry in force, rebuilding it from blocks if it was built for
+        // another registry or not at all. Refuse to start if it cannot be.
+        if (std::string qsave_anchor_error; !chainstate->SyncQsaveAnchorIndex(qsave_anchor_error, options.qsave_drop_anchor_table)) {
+            return {ChainstateLoadStatus::FAILURE, Untranslated("QSAVE registered route: " + qsave_anchor_error)};
+        }
     }
 
     // Populate setBlockIndexCandidates in a separate loop, after all LoadChainTip()

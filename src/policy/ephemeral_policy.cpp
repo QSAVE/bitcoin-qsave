@@ -30,7 +30,7 @@ bool PreCheckEphemeralTx(const CTransaction& tx, CFeeRate dust_relay_rate, CAmou
     return true;
 }
 
-bool CheckEphemeralSpends(const Package& package, CFeeRate dust_relay_rate, const CTxMemPool& tx_pool, TxValidationState& out_child_state, Wtxid& out_child_wtxid)
+bool CheckEphemeralSpends(const Package& package, CFeeRate dust_relay_rate, const CTxMemPool& tx_pool, TxValidationState& out_child_state, Wtxid& out_child_wtxid, const CScript* exempt_script)
 {
     if (!Assume(std::ranges::all_of(package, [](const auto& tx){return tx != nullptr;}))) {
         // Bail out of spend checks if caller gave us an invalid package
@@ -63,6 +63,8 @@ bool CheckEphemeralSpends(const Package& package, CFeeRate dust_relay_rate, cons
             if (parent_ref) {
                 for (uint32_t out_index = 0; out_index < parent_ref->vout.size(); out_index++) {
                     const auto& tx_output = parent_ref->vout[out_index];
+                    // QSAVE: the reserved carrier output of a paired spend is the proof transaction's to spend.
+                    if (exempt_script != nullptr && tx_output.nValue == 0 && tx_output.scriptPubKey == *exempt_script) continue;
                     if (IsDust(tx_output, dust_relay_rate)) {
                         unspent_parent_dust.insert(COutPoint(parent_txid, out_index));
                     }

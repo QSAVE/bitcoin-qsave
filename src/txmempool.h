@@ -124,6 +124,10 @@ struct TxMempoolInfo
 
     /** The fee delta. */
     int64_t nFeeDelta;
+
+    /** QSAVE, PROVISIONAL (the carrier is not final): a paired proof transaction. It
+     *  pays no fee by construction; its spend pays for both. */
+    bool qsave_pair_proof{false};
 };
 
 /**
@@ -285,7 +289,7 @@ private:
 
     static TxMempoolInfo GetInfo(CTxMemPool::indexed_transaction_set::const_iterator it)
     {
-        return TxMempoolInfo{it->GetSharedTx(), it->GetTime(), it->GetFee(), it->GetTxSize(), it->GetModifiedFee() - it->GetFee()};
+        return TxMempoolInfo{it->GetSharedTx(), it->GetTime(), it->GetFee(), it->GetTxSize(), it->GetModifiedFee() - it->GetFee(), it->IsQsavePairProof()};
     }
 
     // Helper to remove all transactions that conflict with a given
@@ -343,6 +347,10 @@ public:
 
     /** Affect CreateNewBlock prioritisation of transactions */
     void PrioritiseTransaction(const Txid& hash, const CAmount& nFeeDelta);
+
+    /** QSAVE, PROVISIONAL (the carrier is not final). True when the pool holds a
+     *  paired proof transaction that spends the last output of tx. */
+    bool IsQsavePairSpend(const CTransaction& tx) const;
     void ApplyDelta(const Txid& hash, CAmount &nFeeDelta) const EXCLUSIVE_LOCKS_REQUIRED(cs);
     void ClearPrioritisation(const Txid& hash) EXCLUSIVE_LOCKS_REQUIRED(cs);
 
@@ -586,6 +594,22 @@ private:
 
     /* Removal from the mempool also triggers removal of the entry's Ref from txgraph. */
     void removeUnchecked(txiter entry, MemPoolRemovalReason reason) EXCLUSIVE_LOCKS_REQUIRED(cs);
+
+    /** QSAVE, PROVISIONAL (the carrier is not final). Txids of spends whose paired
+     *  proof transaction was removed for a reason other than inclusion in a
+     *  block. Filled by removeUnchecked; emptied by
+     *  RemoveSpendsLeftWithoutPairProof, which every removal entry point
+     *  calls before it returns. */
+    std::vector<Txid> m_qsave_pair_spends_to_check GUARDED_BY(cs);
+    /** Remove (with descendants) every recorded spend that is still in the
+     *  pool: without its proof transaction it can not be mined. */
+    void RemoveSpendsLeftWithoutPairProof(MemPoolRemovalReason reason) EXCLUSIVE_LOCKS_REQUIRED(cs);
+
+    /** QSAVE, PROVISIONAL (the carrier is not final). Make a spend and its paired
+     *  proof transaction one unit in the transaction graph: one chunk at the
+     *  combined feerate. Called when a pair is staged and when the fee delta
+     *  of either half changes. */
+    void RankQsavePair(const CTxMemPoolEntry& spend, const CTxMemPoolEntry& proof) EXCLUSIVE_LOCKS_REQUIRED(cs);
 public:
     /*
      * CTxMemPool::ChangeSet:

@@ -98,6 +98,14 @@ util::Result<void> ApplyArgsManOptions(const ArgsManager& argsman, const CChainP
         mempool_opts.max_datacarrier_bytes = std::nullopt;
     }
 
+    // QSAVE: relay/mine QSAVE spend-carrier transactions,
+    // parallel to -datacarrier. The numeric POLICY_MAX_QSAVE_* size/count limits
+    // are sourced from the active chain's QSAVE production profile, not from a
+    // configurable size arg, so there is no -qsavecarriersize counterpart. The
+    // matching argsman.AddArg("-qsavecarrier", ...) registration lives in
+    // src/init.cpp.
+    mempool_opts.accept_qsave_carrier = argsman.GetBoolArg("-qsavecarrier", DEFAULT_ACCEPT_QSAVE_CARRIER);
+
     mempool_opts.require_standard = !argsman.GetBoolArg("-acceptnonstdtxn", DEFAULT_ACCEPT_NON_STD_TXN);
     if (!chainparams.IsTestChain() && !mempool_opts.require_standard) {
         return util::Error{Untranslated(strprintf("acceptnonstdtxn is not currently supported for %s chain", chainparams.GetChainTypeString()))};

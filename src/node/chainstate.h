@@ -35,6 +35,10 @@ struct ChainstateLoadOptions {
     int64_t check_blocks{DEFAULT_CHECKBLOCKS};
     int64_t check_level{DEFAULT_CHECKLEVEL};
     std::function<void()> coins_error_cb;
+    //! QSAVE (registered route): the chainstate holds an anchor table and no
+    //! registry is in force. False (the default): refuse to load. True: erase
+    //! the table. See Chainstate::SyncQsaveAnchorIndex.
+    bool qsave_drop_anchor_table{false};
 };
 
 //! Chainstate load status. Simple applications can just check for the success

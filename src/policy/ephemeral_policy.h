@@ -52,7 +52,13 @@ bool PreCheckEphemeralTx(const CTransaction& tx, CFeeRate dust_relay_rate, CAmou
  *  where parents are either in the mempool or in the package itself.
  *  Sets out_child_state and out_child_wtxid on failure.
  *  @returns true if all dust is properly spent.
+ *  QSAVE: `exempt_script`, when given, names the reserved carrier script of the
+ *  paired proof transaction. A zero-value output paying it is left out of what
+ *  a child must spend: only the proof transaction may spend it, consensus
+ *  requires that in the same block, and the mempool admits a spend only with
+ *  its proof transaction. Without this no other child of a paired spend could
+ *  be relayed, an anchor's fee-bumping child included.
  */
-bool CheckEphemeralSpends(const Package& package, CFeeRate dust_relay_rate, const CTxMemPool& tx_pool, TxValidationState& out_child_state, Wtxid& out_child_wtxid);
+bool CheckEphemeralSpends(const Package& package, CFeeRate dust_relay_rate, const CTxMemPool& tx_pool, TxValidationState& out_child_state, Wtxid& out_child_wtxid, const CScript* exempt_script = nullptr);
 
 #endif // BITCOIN_POLICY_EPHEMERAL_POLICY_H

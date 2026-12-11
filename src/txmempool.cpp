@@ -117,6 +117,7 @@ void CTxMemPool::UpdateTransactionsFromBlock(const std::vector<Txid>& vHashesToU
         const CTxMemPoolEntry& entry = *(static_cast<const CTxMemPoolEntry*>(txptr));
         removeUnchecked(mapTx.iterator_to(entry), MemPoolRemovalReason::SIZELIMIT);
     }
+    RemoveSpendsLeftWithoutPairProof(MemPoolRemovalReason::SIZELIMIT);
 }
 
 bool CTxMemPool::HasDescendants(const Txid& txid) const
@@ -284,6 +285,13 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
     for (const CTxIn& txin : it->GetTx().vin)
         mapNextTx.erase(txin.prevout);
 
+    // QSAVE, PROVISIONAL (the carrier is not final): a proof transaction leaving for
+    // any reason but a block takes its spend with it (done by the caller's
+    // RemoveSpendsLeftWithoutPairProof, not here, where iterators are live).
+    if (it->IsQsavePairProof() && reason != MemPoolRemovalReason::BLOCK && it->GetTx().vin.size() == 1) {
+        m_qsave_pair_spends_to_check.push_back(it->GetTx().vin[0].prevout.hash);
+    }
+
     RemoveUnbroadcastTx(it->GetTx().GetHash(), true /* add logging because unchecked */);
 
     if (txns_randomized.size() > 1) {
@@ -303,6 +311,23 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
     cachedInnerUsage -= it->DynamicMemoryUsage();
     mapTx.erase(it);
     nTransactionsUpdated++;
+}
+
+void CTxMemPool::RemoveSpendsLeftWithoutPairProof(MemPoolRemovalReason reason)
+{
+    AssertLockHeld(cs);
+    while (!m_qsave_pair_spends_to_check.empty()) {
+        std::vector<Txid> todo;
+        todo.swap(m_qsave_pair_spends_to_check);
+        for (const Txid& spend_txid : todo) {
+            const txiter it = mapTx.find(spend_txid);
+            if (it == mapTx.end()) continue; // left together with its proof transaction
+            const auto descendants = m_txgraph->GetDescendants(*it, TxGraph::Level::MAIN);
+            for (auto tx : descendants) {
+                removeUnchecked(mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*tx)), reason);
+            }
+        }
+    }
 }
 
 // Calculates descendants of given entry and adds to setDescendants.
@@ -355,6 +380,7 @@ void CTxMemPool::removeRecursive(const CTransaction &origTx, MemPoolRemovalReaso
             removeUnchecked(tx, reason);
         }
     }
+    RemoveSpendsLeftWithoutPairProof(reason);
 }
 
 void CTxMemPool::removeForReorg(CChain& chain, std::function<bool(txiter)> check_final_and_mature)
@@ -377,6 +403,7 @@ void CTxMemPool::removeForReorg(CChain& chain, std::function<bool(txiter)> check
         auto it = mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*ref));
         removeUnchecked(it, MemPoolRemovalReason::REORG);
     }
+    RemoveSpendsLeftWithoutPairProof(MemPoolRemovalReason::REORG);
     for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
         assert(TestLockPointValidity(chain, it->GetLockPoints()));
     }
@@ -419,6 +446,7 @@ void CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigne
             removeConflicts(*tx);
             ClearPrioritisation(tx->GetHash());
         }
+        RemoveSpendsLeftWithoutPairProof(MemPoolRemovalReason::CONFLICT);
     }
     if (m_opts.signals) {
         m_opts.signals->MempoolTransactionsRemovedForBlock(txs_removed_for_block, nBlockHeight);
@@ -639,6 +667,18 @@ void CTxMemPool::PrioritiseTransaction(const Txid& hash, const CAmount& nFeeDelt
             // transaction fee to be current modified fee + feedelta.
             it->UpdateModifiedFee(nFeeDelta);
             m_txgraph->SetTransactionFee(*it, it->GetModifiedFee());
+            // QSAVE, PROVISIONAL (the carrier is not final): a change to either half
+            // of a pair is a change to the pair's rank.
+            if (it->IsQsavePairProof() && it->GetTx().vin.size() == 1) {
+                if (const auto spend{GetIter(it->GetTx().vin[0].prevout.hash)}) RankQsavePair(**spend, *it);
+            } else if (!it->GetTx().vout.empty()) {
+                const CTransaction* child{GetConflictTx(COutPoint{hash, static_cast<uint32_t>(it->GetTx().vout.size() - 1)})};
+                if (child != nullptr) {
+                    if (const auto proof{GetIter(child->GetHash())}; proof && (*proof)->IsQsavePairProof()) {
+                        RankQsavePair(*it, **proof);
+                    }
+                }
+            }
             ++nTransactionsUpdated;
         }
         if (delta == 0) {
@@ -652,6 +692,29 @@ void CTxMemPool::PrioritiseTransaction(const Txid& hash, const CAmount& nFeeDelt
                       FormatMoney(delta));
         }
     }
+}
+
+void CTxMemPool::RankQsavePair(const CTxMemPoolEntry& spend, const CTxMemPoolEntry& proof)
+{
+    AssertLockHeld(cs);
+    // In the transaction graph the pair's whole fee is placed on the proof
+    // transaction and none on the spend. The graph then does what it does for
+    // any child that pays for its parent: the two form one chunk at the
+    // pair's combined feerate, for mining order, for eviction and for the
+    // feerate diagram of a replacement. The entries keep their own fees; only
+    // the graph's view changes, and the sum is unchanged.
+    m_txgraph->SetTransactionFee(spend, 0);
+    m_txgraph->SetTransactionFee(proof, SaturatingAdd(spend.GetModifiedFee(), proof.GetModifiedFee()));
+}
+
+bool CTxMemPool::IsQsavePairSpend(const CTransaction& tx) const
+{
+    LOCK(cs);
+    if (tx.vout.empty()) return false;
+    const CTransaction* child{GetConflictTx(COutPoint{tx.GetHash(), static_cast<uint32_t>(tx.vout.size() - 1)})};
+    if (child == nullptr) return false;
+    const CTxMemPoolEntry* entry{GetEntry(child->GetHash())};
+    return entry != nullptr && entry->IsQsavePairProof();
 }
 
 void CTxMemPool::ApplyDelta(const Txid& hash, CAmount &nFeeDelta) const
@@ -823,6 +886,7 @@ int CTxMemPool::Expire(std::chrono::seconds time)
         CalculateDescendants(removeit, stage);
     }
     RemoveStaged(stage, MemPoolRemovalReason::EXPIRY);
+    RemoveSpendsLeftWithoutPairProof(MemPoolRemovalReason::EXPIRY);
     return stage.size();
 }
 
@@ -895,6 +959,10 @@ void CTxMemPool::TrimToSize(size_t sizelimit, std::vector<COutPoint>* pvNoSpends
         for (auto e : stage) {
             removeUnchecked(e, MemPoolRemovalReason::SIZELIMIT);
         }
+        // QSAVE, PROVISIONAL (the carrier is not final): a proof transaction pays no
+        // fee, so it is a chunk of its own at feerate zero and is what the
+        // loop above removes first. Its spend goes with it.
+        RemoveSpendsLeftWithoutPairProof(MemPoolRemovalReason::SIZELIMIT);
         if (pvNoSpendsRemaining) {
             for (const CTransaction& tx : txn) {
                 for (const CTxIn& txin : tx.vin) {
@@ -1064,6 +1132,19 @@ void CTxMemPool::ChangeSet::ProcessDependencies()
                 m_pool->m_txgraph->AddDependency(/*parent=*/**piter, /*child=*/*entryptr);
             }
         }
+    }
+    // QSAVE, PROVISIONAL (the carrier is not final). Rank each pair as one unit. See
+    // CTxMemPool::RankQsavePair.
+    for (const auto& entryptr : m_entry_vec) {
+        if (!entryptr->IsQsavePairProof() || entryptr->GetTx().vin.size() != 1) continue;
+        const Txid& spend_txid{entryptr->GetTx().vin[0].prevout.hash};
+        const CTxMemPoolEntry* spend{nullptr};
+        if (const auto piter{m_pool->GetIter(spend_txid)}) {
+            spend = &**piter;
+        } else if (const auto it{m_to_add.find(spend_txid)}; it != m_to_add.end()) {
+            spend = &*it;
+        }
+        if (spend != nullptr) m_pool->RankQsavePair(*spend, *entryptr);
     }
     m_dependencies_processed = true;
     return;

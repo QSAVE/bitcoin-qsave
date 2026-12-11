@@ -277,7 +277,9 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   node/peerman_args.cpp
   node/psbt.cpp
   node/qsave_activation.cpp
+  node/qsave_proof_cache.cpp
   node/qsave_args.cpp
+  node/qsave_registry.cpp
   node/timeoffsets.cpp
   node/transaction.cpp
   node/txdownloadman_impl.cpp

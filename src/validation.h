@@ -11,6 +11,7 @@
 #include <chain.h>
 #include <checkqueue.h>
 #include <coins.h>
+#include <consensus/qsave/recovery/pool_state.h> // QSAVE: PoolBlockEffects
 #include <consensus/amount.h>
 #include <cuckoocache.h>
 #include <deploymentstatus.h>
@@ -273,6 +274,17 @@ struct PackageMempoolAcceptResult
  */
 MempoolAcceptResult AcceptToMemoryPool(Chainstate& active_chainstate, const CTransactionRef& tx,
                                        int64_t accept_time, bool bypass_limits, bool test_accept)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+/**
+ * QSAVE, PROVISIONAL (the carrier is not final). Put a spend and its paired proof
+ * transaction into the mempool together, where transactions are otherwise
+ * taken one at a time: after a block is disconnected (bypass_limits true) and
+ * when mempool.dat is loaded (bypass_limits false).
+ * @returns true when both are in the mempool afterwards.
+ */
+bool AcceptQSAVEPairToMemoryPool(Chainstate& active_chainstate, const CTransactionRef& spend,
+                                 const CTransactionRef& proof, int64_t accept_time, bool bypass_limits)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /**
@@ -807,6 +819,26 @@ public:
     /** Replay blocks that aren't fully applied to the database. */
     bool ReplayBlocks();
 
+    /**
+     * QSAVE (registered route): make the anchor table on disk the table for the
+     * registry in force on this chain. Called once at startup, after the chain
+     * tip is loaded and before anything is connected.
+     *  - No registry in force and no table: nothing to do.
+     *  - No registry in force and a table left by an earlier run: the table
+     *    would go stale while blocks connect unindexed, so it cannot be kept
+     *    and used later. The node refuses to start, unless
+     *    `drop_table_if_no_registry` is set (-qsavedropanchortable), in which
+     *    case the table and its marker are erased. It is never erased silently:
+     *    on a pruned node it cannot be rebuilt.
+     *  - A registry in force and a marker for the same registry: nothing to do.
+     *  - A registry in force and no marker, or a marker for another registry:
+     *    the table is rebuilt from the blocks of the active chain that are
+     *    counted as before advance registration ends (HeightWithinCutoff), and written with the marker in one database batch.
+     *    If any of those blocks is not on disk (a pruned node) nothing is
+     *    written, false is returned and `error` tells the operator what to do.
+     */
+    bool SyncQsaveAnchorIndex(std::string& error, bool drop_table_if_no_registry = false);
+
     /** Whether the chain state needs to be redownloaded due to lack of witness data */
     [[nodiscard]] bool NeedsRedownload() const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** Ensures we have a genesis block in the block tree, possibly writing one to disk. */
@@ -883,6 +915,24 @@ protected:
     void MaybeUpdateMempoolForReorg(
         DisconnectedBlockTransactions& disconnectpool,
         bool fAddToMempool) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_mempool->cs);
+
+    // QSAVE: activation-boundary mempool revalidation pass.
+    // Re-evaluates every in-scope mempool entry against the QSAVE deployment
+    // stage/profile applicable to `target_height` (the next block, i.e. tip+1),
+    // using a mempool-aware UTXO view (CCoinsViewMemPool over CoinsTip()). Every
+    // entry that is now in-scope-mandatory but lacks a valid bundle (or is now
+    // over the per-tx cost ceiling) is evicted together with its descendants via
+    // removeRecursive. Called from the tip-change path AFTER the tip is updated
+    // and BEFORE relay/template build, on every tip change. The bare
+    // removeForBlock/removeForReorg hooks are NOT sufficient for QSAVE validity;
+    // this is the authoritative pass. No-op when QSAVE is inactive for tip+1.
+    void RevalidateMempoolForQSAVE(int target_height) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_mempool->cs);
+
+    //! QSAVE (recovery pool state, PROVISIONAL; behind switches): what the pool
+    //! transactions of the block ConnectBlock last validated do to the pool
+    //! state. Filled by ConnectBlock, applied by ConnectTip once the block has
+    //! connected, never applied for a block that failed or was only checked.
+    QSAVE::recovery::PoolBlockEffects m_qsave_pool_effects GUARDED_BY(::cs_main);
 
     /** Check warning conditions and do some notifications on new chain tip set. */
     void UpdateTip(const CBlockIndex* pindexNew)
@@ -1384,6 +1434,24 @@ public:
 };
 
 /** Deployment* info via ChainstateManager */
+namespace node {
+struct QSAVEActivation;
+} // namespace node
+
+//! QSAVE: the stage that applies to the block after
+//! `pindexPrev` on this node, and where the chain stands. Combines "is a QSAVE
+//! profile loaded" with node::QSAVEActivationAfter. Every gate outside
+//! validation.cpp (miner, RPC, the wallet through interfaces::Chain) uses this.
+node::QSAVEActivation QSAVEActivationAfter(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
+
+//! QSAVE integration: how many threads verify the Phase-B jobs (the proofs) of
+//! one block. 0, the default, means the script-verification thread count
+//! (-par). 1 verifies them in series on the validating thread. Set at startup
+//! from -qsaveproofthreads; a node operator's setting, not a consensus value:
+//! the result of block validation does not depend on it.
+void SetQSAVEProofThreads(int threads);
+int GetQSAVEProofThreads();
+
 template<typename DEP>
 bool DeploymentActiveAfter(const CBlockIndex* pindexPrev, const ChainstateManager& chainman, DEP dep)
 {

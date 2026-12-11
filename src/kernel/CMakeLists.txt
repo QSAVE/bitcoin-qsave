@@ -33,6 +33,7 @@ add_library(bitcoinkernel
   ../consensus/qsave/message.cpp
   ../consensus/qsave/profile.cpp
   ../node/qsave_activation.cpp                 # QSAVE: the one stage gate
+  ../node/qsave_proof_cache.cpp                # QSAVE integration: cache of valid Phase-B results
   ../consensus/qsave/registered/anchor_index.cpp # QSAVE: registered route anchor index (in-memory side)
   ../consensus/qsave/recovery/routes/seed_release.cpp # QSAVE integration: release by seed proof
   ../consensus/qsave/registered/lane.cpp # QSAVE integration: the registered route as a lane of the spend rule

@@ -79,6 +79,20 @@ private:
     const unsigned int entryHeight; //!< Chain height when entering the mempool
     const bool spendsCoinbase;      //!< keep track of transactions that spend a coinbase
     const int64_t sigOpCost;        //!< Total sigop cost
+    // QSAVE: per-tx verification cost (abstract QSAVE_VERIFY_COST_UNITS) computed by
+    // Phase A at admission (keyed to the then-current tip+1 activation/profile
+    // state) and REFRESHED by RevalidateMempoolForQSAVE at activation-
+    // boundary revalidation, so the stored value tracks the latest
+    // recomputation. Mirrors sigOpCost as a per-entry mining-accounting datum; the
+    // BlockAssembler sums it per chunk and gates against
+    // CONSENSUS_MAX_QSAVE_VERIFY_COST_PER_BLOCK. Mutable + settable (not a ctor param)
+    // because it is populated after the entry is staged, without altering the
+    // CTxMemPoolEntry/StageAddition signature. Defaults to 0 (non-QSAVE / out-of-scope).
+    mutable int64_t m_qsave_verify_cost{0};
+    mutable bool m_qsave_pair_proof{false}; //!< QSAVE, PROVISIONAL: paired proof transaction
+    //! QSAVE (PROVISIONAL; the pool rate limit, off by default): the value this
+    //! transaction takes out of the recovery pool, for the block assembler.
+    mutable int64_t m_qsave_pool_released{0};
     mutable CAmount m_modified_fee; //!< Used for determining the priority of the transaction for mining in a block
     mutable LockPoints lockPoints;  //!< Track the height and time at which tx was final
 
@@ -117,6 +131,20 @@ public:
     unsigned int GetHeight() const { return entryHeight; }
     uint64_t GetSequence() const { return entry_sequence; }
     int64_t GetSigOpCost() const { return sigOpCost; }
+    // QSAVE: accessor mirroring GetSigOpCost(); read by BlockAssembler chunk accounting.
+    int64_t GetQsaveVerifyCost() const { return m_qsave_verify_cost; }
+    // QSAVE: setter used by MemPoolAccept Phase A to record the computed_cost for this entry,
+    // keyed to the tip+1 profile. Kept as a setter so the entry ctor and
+    // CTxMemPool::ChangeSet::StageAddition signatures are unchanged.
+    void SetQsaveVerifyCost(int64_t cost) const { m_qsave_verify_cost = cost; }
+    // QSAVE, PROVISIONAL (the carrier is not final): this entry is a paired proof
+    // transaction (consensus/qsave/pair.h). Set by MemPoolAccept. The mempool
+    // uses it to keep the invariant that a spend with a carrier output is
+    // never in the pool without its proof transaction.
+    bool IsQsavePairProof() const { return m_qsave_pair_proof; }
+    int64_t GetQsavePoolReleased() const { return m_qsave_pool_released; }
+    void SetQsavePoolReleased(int64_t amount) const { m_qsave_pool_released = amount; }
+    void SetQsavePairProof(bool is_proof) const { m_qsave_pair_proof = is_proof; }
     CAmount GetModifiedFee() const { return m_modified_fee; }
     size_t DynamicMemoryUsage() const { return nUsageSize; }
     const LockPoints& GetLockPoints() const { return lockPoints; }

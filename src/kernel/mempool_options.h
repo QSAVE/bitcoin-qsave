@@ -51,6 +51,15 @@ struct MemPoolOptions {
      * If nullopt, any size is nonstandard.
      */
     std::optional<unsigned> max_datacarrier_bytes{DEFAULT_ACCEPT_DATACARRIER ? std::optional{MAX_OP_RETURN_RELAY} : std::nullopt};
+    /**
+     * QSAVE: relay/mine QSAVE spend-carrier transactions,
+     * parallel to (and independent of) max_datacarrier_bytes above. The numeric
+     * POLICY_MAX_QSAVE_* size/count/chunk ceilings come from the active chain's
+     * QSAVE production profile, not from this toggle; this flag only gates
+     * whether QSAVE carriers are relayable at all once the carrier magic is a
+     * reserved namespace. Consumed by MemPoolAccept::PolicyQSAVECarrierChecks.
+     */
+    bool accept_qsave_carrier{DEFAULT_ACCEPT_QSAVE_CARRIER};
     bool permit_bare_multisig{DEFAULT_PERMIT_BAREMULTISIG};
     bool require_standard{true};
     bool persist_v1_dat{DEFAULT_PERSIST_V1_DAT};

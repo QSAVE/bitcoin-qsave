@@ -11,6 +11,13 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+// QSAVE: carrier standardness reuses the consensus module's
+// carrier extractor, profile policy limits, and exact reject-reason strings so
+// relay policy and consensus agree on what a "carrier" is.
+#include <consensus/qsave/carrier.h>
+#include <consensus/qsave/errors.h>
+#include <consensus/qsave/profile.h>
+#include <consensus/qsave/recovery/record.h> // QSAVE protective recovery: recovery-carrier recognition
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
@@ -161,8 +168,167 @@ bool IsStandardTx(const CTransaction& tx, const std::optional<unsigned>& max_dat
         return false;
     }
 
+    // QSAVE: generic NULL_DATA / MAX_OP_RETURN_RELAY policy above is intentionally
+    // left unchanged. QSAVE carrier standardness is enforced separately by
+    // PolicyQSAVECarrierChecks() in MemPoolAccept, where chain/profile context is
+    // available.
     return true;
 }
+
+// QSAVE: carrier standardness. See policy.h for the contract.
+namespace {
+//! The chunk ceilings of the policy limits, for either carrier kind.
+bool CheckQSAVEChunkPolicyLimits(const std::vector<QSAVE::QSAVECarrier>& carriers,
+                                 const QSAVE::QSAVEPolicyLimits& limits,
+                                 std::string& reason)
+{
+    // POLICY_MAX_QSAVE_SPEND_CHUNKS_PER_TX.
+    if (limits.max_spend_chunks_per_tx != 0 && carriers.size() > limits.max_spend_chunks_per_tx) {
+        reason = QSAVE::errors::QSAVE_POLICY_SIZE_EXCEEDED;
+        return false;
+    }
+    // POLICY_MAX_QSAVE_CHUNK_PAYLOAD_BYTES (per chunk) and
+    // POLICY_MAX_QSAVE_BUNDLE_BYTES (summed across chunks).
+    uint64_t total_payload_bytes{0};
+    for (const QSAVE::QSAVECarrier& carrier : carriers) {
+        const uint64_t chunk_payload_bytes{carrier.chunk.chunk_payload.size()};
+        if (limits.max_chunk_payload_bytes != 0 && chunk_payload_bytes > limits.max_chunk_payload_bytes) {
+            reason = QSAVE::errors::QSAVE_POLICY_SIZE_EXCEEDED;
+            return false;
+        }
+        total_payload_bytes += chunk_payload_bytes;
+    }
+    if (limits.max_bundle_bytes != 0 && total_payload_bytes > limits.max_bundle_bytes) {
+        reason = QSAVE::errors::QSAVE_POLICY_SIZE_EXCEEDED;
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+bool PolicyQSAVEPairProofChecks(const CTransaction& proof_tx,
+                                const QSAVE::QSAVEProductionProfile& profile,
+                                bool accept_qsave_carrier,
+                                std::string& reason)
+{
+    if (!accept_qsave_carrier) {
+        reason = QSAVE::errors::QSAVE_POLICY_SIZE_EXCEEDED;
+        return false;
+    }
+    const char* read_reason{nullptr};
+    // A pool transaction's proof transaction holds recovery records (the
+    // Profile S signatures of a release or a veto, or an owner's release
+    // factor), told apart by the recovery magic at the head of its first
+    // item. It must be in the one canonical form; what it authorizes is
+    // checked with the transaction it belongs to.
+    if (profile.recovery.has_value() &&
+        QSAVE::recovery::IsPairRecordWitness(proof_tx, profile.recovery->recovery_magic)) {
+        std::vector<QSAVE::recovery::RecoveryCarrierPayload> records;
+        size_t bundle_start = 0;
+        if (!QSAVE::recovery::ReadPairRecordWitness(proof_tx, profile.recovery->recovery_magic, records, read_reason, &bundle_start)) {
+            reason = read_reason ? read_reason : QSAVE::errors::QSAVE_PAIR_WITNESS_NONCANONICAL;
+            return false;
+        }
+        // The factor bundle of a release's fee-only inputs may
+        // follow the records; it is held to the chunk policy of any bundle.
+        const auto& stack = proof_tx.vin[0].scriptWitness.stack;
+        if (bundle_start == stack.size()) return true;
+        std::vector<QSAVE::QSAVECarrier> tail_chunks;
+        if (!QSAVE::ReadPairWitnessItems(std::span<const std::vector<unsigned char>>{stack}.subspan(bundle_start), profile.spend_magic,
+                                         profile.consensus_limits, tail_chunks, read_reason)) {
+            reason = read_reason ? read_reason : QSAVE::errors::MALFORMED_QSAVE_CARRIER;
+            return false;
+        }
+        return CheckQSAVEChunkPolicyLimits(tail_chunks, profile.policy_limits, reason);
+    }
+    std::vector<QSAVE::QSAVECarrier> chunks;
+    if (!QSAVE::ReadPairWitnessCarriers(proof_tx, profile.spend_magic, profile.consensus_limits, chunks, read_reason)) {
+        reason = read_reason ? read_reason : QSAVE::errors::MALFORMED_QSAVE_CARRIER;
+        return false;
+    }
+    return CheckQSAVEChunkPolicyLimits(chunks, profile.policy_limits, reason);
+}
+
+bool PolicyQSAVECarrierChecks(const CTransaction& tx,
+                              const QSAVE::QSAVEProductionProfile* profile,
+                              int next_block_height,
+                              int qsave_optional_height,
+                              bool accept_qsave_carrier,
+                              std::string& reason)
+{
+    // QSAVE protective recovery: recognize recovery-record carriers by the recovery profile's magic,
+    // reusing the consensus extractor so policy and consensus agree. Purely
+    // additive: IsQSAVESpendCarrierOutput, the factor-message hashes, and every
+    // spend-carrier rule below are untouched, and profiles without a recovery
+    // extension skip this block entirely.
+    // Gated by the same window as the spend-carrier recognition (loaded profile,
+    // next_block_height >= the Consensus::Params optional height).
+    if (profile != nullptr && profile->loaded && next_block_height >= qsave_optional_height &&
+        profile->recovery.has_value()) {
+        std::vector<QSAVE::recovery::RecoveryCarrierPayload> records;
+        std::vector<uint32_t> record_vouts;
+        const char* rec_reason = nullptr;
+        if (!QSAVE::recovery::ExtractRecoveryCarriers(tx, profile->recovery->recovery_magic,
+                                                      records, record_vouts, rec_reason)) {
+            // Malformed framing in the reserved recovery namespace is never
+            // standard once the window is active.
+            reason = rec_reason;
+            return false;
+        }
+        if (!records.empty()) {
+            if (!accept_qsave_carrier) {
+                reason = QSAVE::errors::QSAVE_POLICY_SIZE_EXCEEDED;
+                return false;
+            }
+            const QSAVE::QSAVEPolicyLimits& limits = profile->policy_limits;
+            if (limits.max_carrier_outputs != 0 && record_vouts.size() > limits.max_carrier_outputs) {
+                reason = QSAVE::errors::QSAVE_POLICY_SIZE_EXCEEDED;
+                return false;
+            }
+        }
+    }
+
+    if (profile == nullptr || !profile->loaded || next_block_height < qsave_optional_height) {
+        // Out of window or no loaded profile: nothing for this step to constrain.
+        return true;
+    }
+
+    // Read what the transaction carries through the carrier interface, with
+    // the consensus recognisers. An output in the reserved namespace that is
+    // not a canonical carrier makes the transaction consensus-invalid in the
+    // window, and it is refused here with the same reason.
+    QSAVE::CarriedChunks carried;
+    const char* read_reason{nullptr};
+    if (!QSAVE::ReadCarriedChunks(tx, /*proof_tx=*/nullptr, *profile, carried, read_reason)) {
+        reason = read_reason ? read_reason : QSAVE::errors::MALFORMED_QSAVE_CARRIER;
+        return false;
+    }
+    if (carried.carrier_outputs == 0) {
+        return true; // no QSAVE carrier present
+    }
+
+    // -qsavecarrier=0: do not relay/mine QSAVE carrier transactions at all in the
+    // active window (parallel to -datacarrier=0 for generic data carriers).
+    if (!accept_qsave_carrier) {
+        reason = QSAVE::errors::QSAVE_POLICY_SIZE_EXCEEDED;
+        return false;
+    }
+
+    const QSAVE::QSAVEPolicyLimits& limits = profile->policy_limits;
+
+    // POLICY_MAX_QSAVE_CARRIER_OUTPUTS: cap on the number of carrier outputs.
+    if (limits.max_carrier_outputs != 0 && carried.carrier_outputs > limits.max_carrier_outputs) {
+        reason = QSAVE::errors::QSAVE_POLICY_SIZE_EXCEEDED;
+        return false;
+    }
+
+    // Under the paired carrier the chunks are in the proof transaction's
+    // witness; PolicyQSAVEPairProofChecks applies the chunk ceilings there.
+    if (!carried.chunks_read) return true;
+
+    return CheckQSAVEChunkPolicyLimits(carried.chunks, limits, reason);
+}
+
 
 /**
  * Check the total number of non-witness sigops across the whole transaction, as per BIP54.

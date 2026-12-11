@@ -16,10 +16,16 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 class CCoinsViewCache;
 class CFeeRate;
 class CScript;
+
+// QSAVE: carrier standardness operates on the active chain's
+// production profile; forward-declared to avoid pulling the consensus module
+// header into this policy interface.
+namespace QSAVE { struct QSAVEProductionProfile; }
 
 /** Default for -blockmaxweight, which controls the range of block weights the mining code will create **/
 static constexpr unsigned int DEFAULT_BLOCK_MAX_WEIGHT{MAX_BLOCK_WEIGHT};
@@ -82,6 +88,17 @@ static const bool DEFAULT_ACCEPT_DATACARRIER = true;
  * Default setting for -datacarriersize in vbytes.
  */
 static const unsigned int MAX_OP_RETURN_RELAY = MAX_STANDARD_TX_WEIGHT / WITNESS_SCALE_FACTOR;
+
+// QSAVE: carrier standardness defaults. These are a relay-policy
+// toggle parallel to -datacarrier and are wholly independent of the generic
+// NULL_DATA / MAX_OP_RETURN_RELAY policy above (which is unchanged). The numeric
+// POLICY_MAX_QSAVE_* limits themselves are NOT compile-time constants: they are
+// chain/profile inputs carried in QSAVE::QSAVEPolicyLimits and supplied per call
+// to PolicyQSAVECarrierChecks(). They are tagged POLICY_MAX_QSAVE_CARRIER_OUTPUTS,
+// POLICY_MAX_QSAVE_CHUNK_PAYLOAD_BYTES, POLICY_MAX_QSAVE_BUNDLE_BYTES in
+// QSAVE::QSAVEPolicyLimits (src/consensus/qsave/profile.h).
+/** Default for -qsavecarrier: relay/mine QSAVE spend-carrier transactions. */
+static const bool DEFAULT_ACCEPT_QSAVE_CARRIER = true;
 /**
  * An extra transaction can be added to a package, as long as it only has one
  * ancestor and is no larger than this. Not really any reason to make this
@@ -156,6 +173,50 @@ static constexpr decltype(CTransaction::version) TX_MAX_STANDARD_VERSION{3};
 * @return True if all outputs (scriptPubKeys) use only standard transaction forms
 */
 bool IsStandardTx(const CTransaction& tx, const std::optional<unsigned>& max_datacarrier_bytes, bool permit_bare_multisig, const CFeeRate& dust_relay_fee, std::string& reason);
+
+// QSAVE: carrier standardness check, called from
+// MemPoolAccept where chain/profile context (height, params, profile) is
+// available — deliberately NOT folded into IsStandardTx, which receives no
+// chain context and whose generic NULL_DATA / MAX_OP_RETURN_RELAY policy is
+// left unchanged. This step recognizes the QSAVE spend-carrier magic prefix and
+// enforces the profile's relay-only POLICY_MAX_QSAVE_CARRIER_OUTPUTS (carrier
+// output count), POLICY_MAX_QSAVE_CHUNK_PAYLOAD_BYTES (per-chunk payload size),
+// and POLICY_MAX_QSAVE_BUNDLE_BYTES (summed bundle payload) ceilings.
+//
+// Window: the check only applies once the
+// carrier magic is a reserved namespace, i.e. when next_block_height >=
+// profile.qsave_optional_spend_height. Before that height (or when no profile
+// is loaded for the chain) QSAVE carriers are just generic data carriers under
+// existing policy and this returns true. When `accept_qsave_carrier` is false
+// (-qsavecarrier=0) any QSAVE carrier output is nonstandard in the active
+// window.
+//
+// On failure `reason` is set to a QSAVE::errors:: policy string
+// (qsave-policy-size-exceeded for size/count overflow, malformed-qsave-carrier
+// for unparseable carrier framing). Returns true (standard) on success or when
+// the check is out of window. Consensus correctness of the carrier/bundle is
+// NOT decided here — that is the consensus pipeline's job; this is relay policy.
+// `qsave_optional_height` is the activation height read from Consensus::Params
+// (the SINGLE height source shared with consensus and the getqsaveinfo RPC).
+// It is passed in rather than read from `profile` because the
+// profile's hardcoded heights are not updated by -qsaveoptionalheight, which would
+// make relay/mine disagree with consensus on the activation boundary.
+bool PolicyQSAVECarrierChecks(const CTransaction& tx,
+                              const QSAVE::QSAVEProductionProfile* profile,
+                              int next_block_height,
+                              int qsave_optional_height,
+                              bool accept_qsave_carrier,
+                              std::string& reason);
+
+//! QSAVE, PROVISIONAL (the carrier is not final). The same policy step for a paired
+//! proof transaction, whose witness holds the chunks: the -qsavecarrier
+//! toggle, the canonical witness (the consensus reader), and the chunk-count,
+//! chunk-size and bundle-size policy ceilings.
+bool PolicyQSAVEPairProofChecks(const CTransaction& proof_tx,
+                                const QSAVE::QSAVEProductionProfile& profile,
+                                bool accept_qsave_carrier,
+                                std::string& reason);
+
 /**
  * Check for standard transaction types
  * @param[in] mapInputs       Map of previous transactions that have outputs we're spending

@@ -16,6 +16,8 @@
 #include <util/log.h>
 #include <util/vector.h>
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdlib>
 #include <iterator>
@@ -24,8 +26,28 @@
 static constexpr uint8_t DB_COIN{'C'};
 static constexpr uint8_t DB_BEST_BLOCK{'B'};
 static constexpr uint8_t DB_HEAD_BLOCKS{'H'};
+// QSAVE: registered-route anchor index (consensus/qsave/registered/anchor_index.h).
+//   (DB_QSAVE_ANCHOR, record_id)               -> Anchor
+// DB_QSAVE_TAG ('T') is RETIRED and must not be reused: earlier builds
+// wrote (DB_QSAVE_TAG, address_tag || record_id) -> uint8_t{1}. Nothing
+// reads or writes such a key now. A table
+// rebuild still erases any left by an earlier build (QsaveReplaceTable).
+// Every QSAVE key prefix must sort BELOW DB_COINS ('c'): NeedsUpgrade() treats any
+// key at or after ('c', 0) as a chainstate in the pre-0.15 format and refuses to load it.
+static constexpr uint8_t DB_QSAVE_ANCHOR{'A'};
+static constexpr uint8_t DB_QSAVE_TAG{'T'};
+//   DB_QSAVE_MARKER                           -> AnchorMarker
+static constexpr uint8_t DB_QSAVE_MARKER{'Q'};
+// QSAVE: recovery pool state (consensus/qsave/recovery/pool_state.h).
+//   DB_QSAVE_POOL || key bytes (raw, no length prefix)  -> value bytes
+static constexpr uint8_t DB_QSAVE_POOL{'P'};
 // Keys used in previous version that might still be found in the DB:
 static constexpr uint8_t DB_COINS{'c'};
+static_assert(DB_QSAVE_ANCHOR < DB_COINS && DB_QSAVE_TAG < DB_COINS && DB_QSAVE_MARKER < DB_COINS);
+static_assert(DB_QSAVE_ANCHOR != DB_COIN && DB_QSAVE_TAG != DB_COIN && DB_QSAVE_MARKER != DB_COIN);
+static_assert(DB_QSAVE_POOL < DB_COINS && DB_QSAVE_POOL != DB_COIN && DB_QSAVE_POOL != DB_QSAVE_ANCHOR &&
+              DB_QSAVE_POOL != DB_QSAVE_TAG && DB_QSAVE_POOL != DB_QSAVE_MARKER && DB_QSAVE_POOL != DB_BEST_BLOCK &&
+              DB_QSAVE_POOL != DB_HEAD_BLOCKS);
 
 // Threshold for warning when writing this many dirty cache entries to disk.
 static constexpr size_t WARN_FLUSH_COINS_COUNT{10'000'000};
@@ -40,6 +62,31 @@ bool CCoinsViewDB::NeedsUpgrade()
 }
 
 namespace {
+
+//! A pool-state key in the database: the prefix byte, then the key's bytes as
+//! they are (no length prefix), so that the database's order is the order of
+//! the keys.
+struct QsavePoolDbKey {
+    std::vector<unsigned char> key;
+    template <typename Stream>
+    void Serialize(Stream& s) const
+    {
+        s << DB_QSAVE_POOL;
+        s.write(std::as_bytes(std::span{key}));
+    }
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        uint8_t prefix;
+        s >> prefix;
+        if (prefix != DB_QSAVE_POOL) throw std::ios_base::failure("not a pool-state key");
+        key.resize(s.size());
+        s.read(std::as_writable_bytes(std::span{key}));
+    }
+};
+
+//! The key body of the retired tag table (see DB_QSAVE_TAG), for erasing old entries.
+using QsaveTagDbKey = std::array<unsigned char, QSAVE::registered::ADDRESS_TAG_BYTES + 32>;
 
 struct CoinEntry {
     COutPoint* outpoint;
@@ -135,6 +182,30 @@ void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block
     batch.Erase(DB_BEST_BLOCK);
     batch.Write(DB_HEAD_BLOCKS, Vector(block_hash, old_tip));
 
+    // QSAVE: the anchor-index changes go into this same first batch. The
+    // database therefore holds either the old tip with the old index, or the
+    // transition marker (and later the new tip) with the new index: never a tip
+    // with the other tip's index. A crash after this batch is completed by
+    // ReplayBlocks, which brings the coins to block_hash, where the index
+    // already is.
+    for (const auto& [record_id, anchor] : m_qsave_anchors.PendingAnchors()) {
+        if (anchor) {
+            batch.Write(std::make_pair(DB_QSAVE_ANCHOR, record_id), *anchor);
+        } else {
+            batch.Erase(std::make_pair(DB_QSAVE_ANCHOR, record_id));
+        }
+    }
+    m_qsave_anchors.ClearPending();
+    // QSAVE: the recovery pool state, in the same first batch, for the same reason.
+    for (const auto& [key, value] : m_qsave_pool_state.Pending()) {
+        if (value) {
+            batch.Write(QsavePoolDbKey{key}, *value);
+        } else {
+            batch.Erase(QsavePoolDbKey{key});
+        }
+    }
+    m_qsave_pool_state.ClearPending();
+
     for (auto it{cursor.Begin()}; it != cursor.End();) {
         if (it->second.IsDirty()) {
             CoinEntry entry(&it->first);
@@ -168,6 +239,84 @@ void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block
     LogDebug(BCLog::COINDB, "Writing final batch of %.2f MiB\n", batch.ApproximateSize() / double(1_MiB));
     m_db->WriteBatch(batch);
     LogDebug(BCLog::COINDB, "Committed %u changed transaction outputs (out of %u) to coin database...", (unsigned int)dirty_count, (unsigned int)count);
+}
+
+std::optional<QSAVE::recovery::StateBytes> CCoinsViewDB::ReadPoolState(const QSAVE::recovery::StateBytes& key) const
+{
+    if (QSAVE::recovery::StateBytes value; m_db->Read(QsavePoolDbKey{key}, value)) return value;
+    return std::nullopt;
+}
+
+std::vector<std::pair<QSAVE::recovery::StateBytes, QSAVE::recovery::StateBytes>> CCoinsViewDB::ScanPoolState(const QSAVE::recovery::StateBytes& from, const QSAVE::recovery::StateBytes& to) const
+{
+    std::vector<std::pair<QSAVE::recovery::StateBytes, QSAVE::recovery::StateBytes>> out;
+    std::unique_ptr<CDBIterator> cursor{m_db->NewIterator()};
+    for (cursor->Seek(QsavePoolDbKey{from}); cursor->Valid(); cursor->Next()) {
+        QsavePoolDbKey key;
+        if (!cursor->GetKey(key)) break; // past the last pool-state key
+        if (!(key.key < to)) break;
+        QSAVE::recovery::StateBytes value;
+        if (!cursor->GetValue(value)) break;
+        out.emplace_back(std::move(key.key), std::move(value));
+    }
+    return out;
+}
+
+std::optional<QSAVE::registered::Anchor> CCoinsViewDB::ReadAnchor(const uint256& record_id) const
+{
+    if (QSAVE::registered::Anchor anchor; m_db->Read(std::make_pair(DB_QSAVE_ANCHOR, record_id), anchor)) return anchor;
+    return std::nullopt;
+}
+
+std::optional<QSAVE::registered::AnchorMarker> CCoinsViewDB::ReadQsaveAnchorMarker() const
+{
+    if (QSAVE::registered::AnchorMarker marker; m_db->Read(DB_QSAVE_MARKER, marker)) return marker;
+    return std::nullopt;
+}
+
+size_t CCoinsViewDB::QsaveReplaceTable(const std::optional<QSAVE::registered::AnchorMarker>& marker, const QSAVE::registered::AnchorIndex* rebuilt)
+{
+    CDBBatch batch(*m_db);
+    size_t erased = 0;
+    {
+        std::unique_ptr<CDBIterator> cursor{m_db->NewIterator()};
+        for (cursor->Seek(std::make_pair(DB_QSAVE_ANCHOR, uint256{})); cursor->Valid(); cursor->Next()) {
+            std::pair<uint8_t, uint256> key;
+            if (!cursor->GetKey(key) || key.first != DB_QSAVE_ANCHOR) break;
+            batch.Erase(key);
+            ++erased;
+        }
+        for (cursor->Seek(std::make_pair(DB_QSAVE_TAG, QsaveTagDbKey{})); cursor->Valid(); cursor->Next()) {
+            std::pair<uint8_t, QsaveTagDbKey> key;
+            if (!cursor->GetKey(key) || key.first != DB_QSAVE_TAG) break;
+            batch.Erase(key);
+        }
+    }
+    if (rebuilt != nullptr) {
+        for (const auto& [record_id, anchor] : rebuilt->PendingAnchors()) {
+            if (anchor) batch.Write(std::make_pair(DB_QSAVE_ANCHOR, record_id), *anchor);
+        }
+    }
+    if (marker) {
+        batch.Write(DB_QSAVE_MARKER, *marker);
+    } else {
+        batch.Erase(DB_QSAVE_MARKER);
+    }
+    m_qsave_anchors.ClearPending();
+    m_db->WriteBatch(batch);
+    return erased;
+}
+
+size_t CCoinsViewDB::QsaveCountAnchorsOnDisk() const
+{
+    size_t n = 0;
+    std::unique_ptr<CDBIterator> cursor{m_db->NewIterator()};
+    for (cursor->Seek(std::make_pair(DB_QSAVE_ANCHOR, uint256{})); cursor->Valid(); cursor->Next()) {
+        std::pair<uint8_t, uint256> key;
+        if (!cursor->GetKey(key) || key.first != DB_QSAVE_ANCHOR) break;
+        ++n;
+    }
+    return n;
 }
 
 size_t CCoinsViewDB::EstimateSize() const
