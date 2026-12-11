@@ -118,15 +118,28 @@ class RPCPackagesTest(BitcoinTestFramework):
         # By the time the signature for the last transaction is checked, all the other transactions
         # have been fully validated, which is why the node returns full validation results for all
         # transactions here but empty results in other cases.
+        # QSAVE: that holds on a node where no QSAVE stage is in force. Where one is (the regtest
+        # default: optional from block 1), a transaction is fully validated only after the package's
+        # QSAVE checks, which run after every transaction's script checks; the others then have
+        # only their txid and wtxid, as in the other cases. Both are checked: this node as it
+        # runs, and the same node restarted with -qsave=off.
         tx_bad_sig_txid = tx_bad_sig.txid_hex
         tx_bad_sig_wtxid = tx_bad_sig.wtxid_hex
-        assert_equal(testres_bad_sig, self.independent_txns_testres + [{
+        bad_sig_result = [{
             "txid": tx_bad_sig_txid,
             "wtxid": tx_bad_sig_wtxid, "allowed": False,
             "reject-reason": "mempool-script-verify-flag-failed (Operation not valid with the current stack size)",
             "reject-details": "mempool-script-verify-flag-failed (Operation not valid with the current stack size), " +
                               f"input 0 of {tx_bad_sig_txid} (wtxid {tx_bad_sig_wtxid}), spending {coin['txid']}:{coin['vout']}"
-        }])
+        }]
+        assert_equal(node.getqsaveinfo()["optional_spend_active"], True)
+        assert_equal(testres_bad_sig, self.independent_txns_testres_blank + bad_sig_result)
+        self.restart_node(0, extra_args=["-qsave=off"])
+        assert_equal(node.getqsaveinfo()["optional_spend_active"], False)
+        assert_equal(node.testmempoolaccept(self.independent_txns_hex + [tx_bad_sig_hex]),
+                     self.independent_txns_testres + bad_sig_result)
+        self.restart_node(0)
+        assert_equal(node.getqsaveinfo()["optional_spend_active"], True)
 
         self.log.info("Check testmempoolaccept reports txns in packages that exceed max feerate")
         tx_high_fee = self.wallet.create_self_transfer(fee=Decimal("0.999"))

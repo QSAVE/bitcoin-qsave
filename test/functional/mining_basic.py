@@ -449,7 +449,11 @@ class MiningTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, "getblocktemplate must be called with the segwit rule set", node.getblocktemplate, {})
 
         self.log.info("getblocktemplate: result should set the right rules")
-        assert_equal(['csv', '!segwit', 'taproot'], self.nodes[0].getblocktemplate(NORMAL_GBT_REQUEST_PARAMS)['rules'])
+        # QSAVE: on regtest the deployment "qsave" is always active, so its rule
+        # is in the template, listed as optional for the client: a request
+        # that does not name it is served.
+        qsave_rule = ['qsave']
+        assert_equal(['csv', '!segwit', 'taproot'] + qsave_rule, self.nodes[0].getblocktemplate(NORMAL_GBT_REQUEST_PARAMS)['rules'])
 
         self.log.info("submitblock: Test block decode failure")
         assert_raises_rpc_error(-22, "Block decode failed", node.submitblock, block.serialize()[:-15].hex())

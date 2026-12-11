@@ -180,10 +180,32 @@ class NetTest(BitcoinTestFramework):
                 "timeoffset": 0,
                 "transport_protocol_type": "v1" if not self.options.v2transport else "v2",
                 "version": 0,
+                # QSAVE: a node with a QSAVE profile loaded (the regtest default)
+                # reports what each peer said about QSAVE. A node with no profile
+                # reports none of these fields (checked below).
+                "qsave_required": False,
+                "qsave_profile_received": False,
+                "qsave_profile_match": False,
+                "qsave_activation_id": "00" * 32,
+                "qsave_mandatory_height": 0,
             },
         )
         no_version_peer.peer_disconnect()
         self.wait_until(lambda: len(self.nodes[0].getpeerinfo()) == 2)
+
+        self.log.info("Test that a node with no QSAVE profile reports no QSAVE fields in getpeerinfo")
+        qsave_fields = {"qsave_required", "qsave_profile_received", "qsave_profile_match", "qsave_activation_id", "qsave_mandatory_height"}
+        self.restart_node(1, extra_args=self.extra_args[1] + ["-qsave=off"])
+        assert_equal(self.nodes[1].getqsaveinfo()["enabled"], False)
+        self.connect_nodes(0, 1)
+        self.connect_nodes(1, 0)
+        for peer in self.nodes[1].getpeerinfo():
+            assert_equal(qsave_fields & set(peer.keys()), set())
+        for peer in self.nodes[0].getpeerinfo():
+            assert_equal(qsave_fields & set(peer.keys()), qsave_fields)
+        self.restart_node(1, extra_args=self.extra_args[1])
+        self.connect_nodes(0, 1)
+        self.connect_nodes(1, 0)
 
     def test_getnettotals(self):
         self.log.info("Test getnettotals")

@@ -32,6 +32,7 @@ from test_framework.p2p import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
+    append_config,
     assert_approx,
     assert_equal,
     assert_not_equal,
@@ -75,6 +76,12 @@ class AssumeutxoTest(BitcoinTestFramework):
         """Start with the nodes disconnected so that one can generate a snapshot
         including blocks the other hasn't yet seen."""
         self.add_nodes(4)
+        # QSAVE: a snapshot is refused while a QSAVE
+        # profile is loaded, and regtest loads one by default. This test covers
+        # the upstream snapshot machinery, so its nodes run with QSAVE off.
+        # feature_qsave_assumeutxo.py covers the refusal.
+        for node in self.nodes:
+            append_config(node.datadir_path, ["qsave=off"])
         self.start_nodes(extra_args=self.extra_args)
 
     def test_invalid_snapshot_scenarios(self, valid_snapshot_path):

@@ -195,6 +195,14 @@ class MiniWallet:
 
     def generate(self, num_blocks, **kwargs):
         """Generate blocks with coinbase outputs to the internal address, and call rescan_utxos"""
+        # MiniWallet is test-framework infrastructure, so it is allowed to call the
+        # mining RPC directly (the called_by_framework guard on TestNode.generate*
+        # only discourages direct calls from test bodies; the framework's own
+        # self.generate* helpers pass called_by_framework=True the same way).
+        # Use setdefault so this works whether called directly (wallet.generate(n))
+        # or via the framework wrapper self.generate(wallet, n) (which already
+        # injects called_by_framework=True into kwargs).
+        kwargs.setdefault("called_by_framework", True)
         blocks = self._test_node.generatetodescriptor(num_blocks, self.get_descriptor(), **kwargs)
         # Calling rescan_utxos here makes sure that after a generate the utxo
         # set is in a clean state. For example, the wallet will update

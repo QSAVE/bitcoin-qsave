@@ -60,6 +60,7 @@ NODE_WITNESS = (1 << 3)
 NODE_COMPACT_FILTERS = (1 << 6)
 NODE_NETWORK_LIMITED = (1 << 10)
 NODE_P2P_V2 = (1 << 11)
+NODE_QSAVE_REQUIRED = (1 << 24)  # QSAVE: experimental fork-network service bit, matches src/protocol.h
 
 MSG_TX = 1
 MSG_BLOCK = 2
@@ -1927,6 +1928,73 @@ class msg_sendtxrcncl:
     def __repr__(self):
         return "msg_sendtxrcncl(version=%lu, salt=%lu)" %\
             (self.version, self.salt)
+
+
+# QSAVE: mirrors the C++ QSAVEPeerProfile struct (src/net_processing.cpp /
+# src/protocol QSAVEPROFILE message). Field order and little-endian widths must
+# match the C++ SERIALIZE_METHODS encoding exactly. uint256 fields are carried as
+# Python ints (32-byte little-endian on the wire). The two *_height fields are
+# signed int32. flags bit 0 = required.
+class msg_qsaveprofile:
+    __slots__ = ("version", "profile_version", "network_id", "activation_id",
+                 "carrier_format_id", "cost_table_id", "proof_system_id",
+                 "verifier_id", "proof_shape_id", "optional_height",
+                 "mandatory_height", "flags")
+    msgtype = b"qsaveprofile"
+
+    def __init__(self):
+        self.version = 1
+        self.profile_version = 0
+        self.network_id = 0
+        self.activation_id = 0
+        self.carrier_format_id = 0
+        self.cost_table_id = 0
+        self.proof_system_id = 0
+        self.verifier_id = 0
+        self.proof_shape_id = 0
+        self.optional_height = 0
+        self.mandatory_height = 0
+        self.flags = 1
+
+    def deserialize(self, f):
+        self.version = int.from_bytes(f.read(4), "little")
+        self.profile_version = int.from_bytes(f.read(2), "little")
+        self.network_id = deser_uint256(f)
+        self.activation_id = deser_uint256(f)
+        self.carrier_format_id = deser_uint256(f)
+        self.cost_table_id = deser_uint256(f)
+        self.proof_system_id = int.from_bytes(f.read(2), "little")
+        self.verifier_id = deser_uint256(f)
+        self.proof_shape_id = deser_uint256(f)
+        self.optional_height = int.from_bytes(f.read(4), "little", signed=True)
+        self.mandatory_height = int.from_bytes(f.read(4), "little", signed=True)
+        self.flags = int.from_bytes(f.read(1), "little")
+
+    def serialize(self):
+        r = b""
+        r += self.version.to_bytes(4, "little")
+        r += self.profile_version.to_bytes(2, "little")
+        r += ser_uint256(self.network_id)
+        r += ser_uint256(self.activation_id)
+        r += ser_uint256(self.carrier_format_id)
+        r += ser_uint256(self.cost_table_id)
+        r += self.proof_system_id.to_bytes(2, "little")
+        r += ser_uint256(self.verifier_id)
+        r += ser_uint256(self.proof_shape_id)
+        r += self.optional_height.to_bytes(4, "little", signed=True)
+        r += self.mandatory_height.to_bytes(4, "little", signed=True)
+        r += self.flags.to_bytes(1, "little")
+        return r
+
+    def __repr__(self):
+        return ("msg_qsaveprofile(version=%i profile_version=%i network_id=%064x"
+                " activation_id=%064x carrier_format_id=%064x cost_table_id=%064x"
+                " proof_system_id=%i verifier_id=%064x proof_shape_id=%064x"
+                " optional_height=%i mandatory_height=%i flags=%i)") \
+            % (self.version, self.profile_version, self.network_id,
+               self.activation_id, self.carrier_format_id, self.cost_table_id,
+               self.proof_system_id, self.verifier_id, self.proof_shape_id,
+               self.optional_height, self.mandatory_height, self.flags)
 
 class TestFrameworkScript(unittest.TestCase):
     def test_addrv2_encode_decode(self):

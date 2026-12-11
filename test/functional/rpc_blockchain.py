@@ -244,6 +244,22 @@ class BlockchainTest(BitcoinTestFramework):
                 },
                 'active': False
             },
+            # QSAVE: regtest is a QSAVE chain in this tree; its deployment is
+            # always active there. A chain where the deployment is never
+            # active (mainnet) lists nothing: feature_qsave_mainnet.py.
+            'qsave': {
+                'type': 'bip9',
+                'height': 0,
+                'active': True,
+                'bip9': {
+                    'start_time': -1,
+                    'timeout': 0x7fffffffffffffff,
+                    'min_activation_height': 0,
+                    'status': 'active',
+                    'since': 0,
+                    'status_next': 'active',
+                },
+            },
           }
         })
 
