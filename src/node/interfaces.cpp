@@ -38,6 +38,7 @@
 #include <node/coin.h>
 #include <node/context.h>
 #include <node/interface_ui.h>
+#include <node/qsave_activation.h> // QSAVE
 #include <node/kernel_notifications.h>
 #include <node/miner.h>
 #include <node/mini_miner.h>
@@ -777,6 +778,11 @@ public:
         return GetPruneHeight(chainman().m_blockman, chainman().ActiveChain());
     }
     bool isReadyToBroadcast() override { return !chainman().m_blockman.LoadingBlocks() && !isInitialBlockDownload(); }
+    std::optional<bool> qsaveMandatoryActiveForNextBlock() override
+    {
+        LOCK(::cs_main);
+        return QSAVEActivationAfter(chainman().ActiveChain().Tip(), chainman()).stage.mandatory_active;
+    }
     bool isInitialBlockDownload() override
     {
         return chainman().IsInitialBlockDownload();
@@ -905,6 +911,16 @@ public:
     std::vector<int64_t> getTxSigops() override
     {
         return m_block_template->vTxSigOpsCost;
+    }
+
+    int64_t getQsaveVerifyCost() override
+    {
+        return m_block_template->m_qsave_verify_cost;
+    }
+
+    bool getQsaveMandatory() override
+    {
+        return m_block_template->m_qsave_mandatory;
     }
 
     CoinbaseTx getCoinbaseTx() override

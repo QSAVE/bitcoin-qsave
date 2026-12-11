@@ -286,6 +286,14 @@ public:
     //! Check if in IBD.
     virtual bool isInitialBlockDownload() = 0;
 
+    //! QSAVE: whether the mandatory stage applies to
+    //! the block after the node's tip, from the node's one stage gate. The
+    //! wallet must not derive this from heights: under signalled activation
+    //! the heights apply only on a chain that locked in. Returns nullopt where
+    //! the node's chain state is not reachable (the default; a multiprocess
+    //! wallet), and the caller then treats the stage as NOT active.
+    virtual std::optional<bool> qsaveMandatoryActiveForNextBlock() { return std::nullopt; }
+
     //! Check if shutdown requested.
     virtual bool shutdownRequested() = 0;
 

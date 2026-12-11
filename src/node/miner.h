@@ -10,6 +10,8 @@
 #include <node/mining_types.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <script/script.h>
+#include <set>
 #include <threadsafety.h>
 #include <txmempool.h>
 #include <util/feefrac.h>
@@ -54,6 +56,16 @@ struct CBlockTemplate
      * miner code.
      */
     CoinbaseTx m_coinbase_tx;
+    // QSAVE: summed per-entry QSAVE verify cost over all transactions selected for
+    // this template. Copied from
+    // BlockAssembler::nBlockQsaveVerifyCost at the end of CreateNewBlock so the
+    // getblocktemplate RPC reports the assembled total instead of recomputing it.
+    // 0 when QSAVE is not active at this template's height.
+    int64_t m_qsave_verify_cost{0};
+    // QSAVE: true iff QSAVE mandatory-spend rules are active at this template's
+    // height (optional active AND height >= qsave_mandatory_height). Mirrors the
+    // consensus DeploymentState.mandatory_active decision for the mined height.
+    bool m_qsave_mandatory{false};
 };
 
 /** Generate a new block, without valid proof-of-work */
@@ -67,11 +79,37 @@ private:
     uint64_t nBlockWeight;
     uint64_t nBlockTx;
     uint64_t nBlockSigOpsCost;
+    // QSAVE: running sum of per-entry qsave_verify_cost over all chunks already
+    // included in this template. Mirrors nBlockSigOpsCost; gated
+    // inside TestChunkBlockLimits against the target-height profile's
+    // CONSENSUS_MAX_QSAVE_VERIFY_COST_PER_BLOCK before IncludeBuilderChunk, and
+    // updated only when the whole chunk is accepted (AddToBlock).
+    int64_t nBlockQsaveVerifyCost;
+    //! QSAVE (PROVISIONAL; the pool rate limit, off by default): the value the
+    //! block's transactions so far take out of the recovery pool, and how much
+    //! the window still allows at this height (-1: no limit).
+    int64_t nBlockQsavePoolReleased{0};
+    int64_t m_qsave_pool_rate_room{-1};
     CAmount nFees;
 
     // Chain context for the block
     int nHeight;
     int64_t m_lock_time_cutoff;
+
+    // QSAVE: target-height (nHeight == tip+1) deployment/profile state for cost
+    // accounting. Resolved once per template in
+    // CreateNewBlock under cs_main. m_qsave_optional_active is true iff QSAVE
+    // optional spends are active at nHeight; m_qsave_max_verify_cost_per_block is
+    // the profile's CONSENSUS_MAX_QSAVE_VERIFY_COST_PER_BLOCK for that height.
+    // When QSAVE is not in scope at nHeight, no profile is loaded and accounting
+    // is inert (cap unused, stale-metadata entries treated as non-selectable).
+    bool m_qsave_optional_active{false};
+    // QSAVE, PROVISIONAL (the carrier is not final): the carrier script when the
+    // target-height profile uses the paired proof transaction (empty
+    // otherwise), and the proof transactions already placed in the block.
+    CScript m_qsave_pair_carrier_script;
+    std::set<Txid> m_qsave_pair_proofs_placed;
+    int64_t m_qsave_max_verify_cost_per_block{0};
 
     const CChainParams& chainparams;
     const CTxMemPool* const m_mempool;
@@ -107,8 +145,13 @@ private:
     void addChunks() EXCLUSIVE_LOCKS_REQUIRED(m_mempool->cs);
 
     // helper functions for addChunks()
-    /** Test if a new chunk would "fit" in the block */
-    bool TestChunkBlockLimits(FeePerWeight chunk_feerate, int64_t chunk_sigops_cost) const;
+    /** Test if a new chunk would "fit" in the block
+      *
+      * QSAVE: chunk_qsave_verify_cost is the summed per-entry qsave_verify_cost over
+      * the chunk's selected transactions; the chunk is rejected if it would push
+      * nBlockQsaveVerifyCost over the target-height profile cap.
+    */
+    bool TestChunkBlockLimits(FeePerWeight chunk_feerate, int64_t chunk_sigops_cost, int64_t chunk_qsave_verify_cost, int64_t chunk_qsave_pool_released = 0) const;
     /** Perform locktime checks on each transaction in a chunk:
       * This check should always succeed, and is here
       * only as an extra check in case of a bug */

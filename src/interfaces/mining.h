@@ -41,6 +41,12 @@ public:
     // Sigop cost per transaction, not including coinbase transaction.
     virtual std::vector<int64_t> getTxSigops() = 0;
 
+    // QSAVE: summed per-entry QSAVE verify cost over the assembled template
+    // (0 when QSAVE is not active at the template's height).
+    virtual int64_t getQsaveVerifyCost() = 0;
+    // QSAVE: whether QSAVE mandatory-spend rules are active at the template's height.
+    virtual bool getQsaveMandatory() = 0;
+
     /** Return fields needed to construct a coinbase transaction */
     virtual node::CoinbaseTx getCoinbaseTx() = 0;
 

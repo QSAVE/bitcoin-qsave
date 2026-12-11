@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <common/args.h>
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <interfaces/mining.h>
@@ -564,8 +565,15 @@ static RPCMethod prioritisetransaction()
 
     // Non-0 fee dust transactions are not allowed for entry, and modification not allowed afterwards
     const auto& tx = mempool.get(txid);
-    if (mempool.m_opts.require_standard && tx && !GetDust(*tx, mempool.m_opts.dust_relay_feerate).empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Priority is not supported for transactions with dust outputs.");
+    // QSAVE, PROVISIONAL (the carrier is not final): the spend of a pair has one
+    // dust output, its zero-value carrier output, and pays a fee; the same
+    // exception as at mempool entry applies here.
+    if (mempool.m_opts.require_standard && tx) {
+        const std::vector<uint32_t> dust{GetDust(*tx, mempool.m_opts.dust_relay_feerate)};
+        const bool qsave_carrier_only{dust.size() == 1 && dust[0] + 1 == tx->vout.size() && mempool.IsQsavePairSpend(*tx)};
+        if (!dust.empty() && !qsave_carrier_only) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Priority is not supported for transactions with dust outputs.");
+        }
     }
 
     mempool.PrioritiseTransaction(txid, nAmount);
@@ -726,6 +734,11 @@ static RPCMethod getblocktemplate()
                 {RPCResult::Type::NUM_TIME, "curtime", "current timestamp in " + UNIX_EPOCH_TIME + ". Adjusted for the proposed BIP94 timewarp rule."},
                 {RPCResult::Type::STR, "bits", "compressed target of next block"},
                 {RPCResult::Type::NUM, "height", "The height of the next block"},
+                {RPCResult::Type::OBJ, "qsave", "QSAVE relay/mining state for the next block",
+                {
+                    {RPCResult::Type::BOOL, "mandatory", "whether QSAVE mandatory-spend rules are active at the next block height"},
+                    {RPCResult::Type::NUM, "verify_cost", "summed per-block QSAVE verify cost of the transactions selected for this template (0 when QSAVE is not active)"},
+                }},
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "Only on signet"},
                 {RPCResult::Type::STR_HEX, "default_witness_commitment", /*optional=*/true, "a valid witness commitment for the unmodified block template"},
             }},
@@ -994,10 +1007,14 @@ static RPCMethod getblocktemplate()
 
     UniValue vbavailable(UniValue::VOBJ);
     const auto gbtstatus = chainman.m_versionbitscache.GBTStatus(*pindexPrev, consensusParams);
+    // QSAVE: the rule "qsave" is optional for the client (deploymentinfo.cpp).
+    const auto gbt_optional = [](const std::string&, const auto& info) {
+        return info.gbt_optional_rule;
+    };
 
     for (const auto& [name, info] : gbtstatus.signalling) {
-        vbavailable.pushKV(gbt_rule_value(name, info.gbt_optional_rule), info.bit);
-        if (!info.gbt_optional_rule && !setClientRules.contains(name)) {
+        vbavailable.pushKV(gbt_rule_value(name, gbt_optional(name, info)), info.bit);
+        if (!gbt_optional(name, info) && !setClientRules.contains(name)) {
             // If the client doesn't support this, don't indicate it in the [default] version
             block.nVersion &= ~info.mask;
         }
@@ -1005,16 +1022,16 @@ static RPCMethod getblocktemplate()
 
     for (const auto& [name, info] : gbtstatus.locked_in) {
         block.nVersion |= info.mask;
-        vbavailable.pushKV(gbt_rule_value(name, info.gbt_optional_rule), info.bit);
-        if (!info.gbt_optional_rule && !setClientRules.contains(name)) {
+        vbavailable.pushKV(gbt_rule_value(name, gbt_optional(name, info)), info.bit);
+        if (!gbt_optional(name, info) && !setClientRules.contains(name)) {
             // If the client doesn't support this, don't indicate it in the [default] version
             block.nVersion &= ~info.mask;
         }
     }
 
     for (const auto& [name, info] : gbtstatus.active) {
-        aRules.push_back(gbt_rule_value(name, info.gbt_optional_rule));
-        if (!info.gbt_optional_rule && !setClientRules.contains(name)) {
+        aRules.push_back(gbt_rule_value(name, gbt_optional(name, info)));
+        if (!gbt_optional(name, info) && !setClientRules.contains(name)) {
             // Not supported by the client; make sure it's safe to proceed
             throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Support for '%s' rule requires explicit client support", name));
         }
@@ -1050,6 +1067,15 @@ static RPCMethod getblocktemplate()
     result.pushKV("curtime", block.GetBlockTime());
     result.pushKV("bits", strprintf("%08x", block.nBits));
     result.pushKV("height", pindexPrev->nHeight + 1);
+
+    // QSAVE: report the QSAVE mandatory state for the next block and the assembled
+    // template's summed per-block QSAVE verify cost. Always
+    // present; mandatory=false and verify_cost=0 when QSAVE is not active at this
+    // height. Sourced from the assembled BlockTemplate, not recomputed.
+    UniValue qsave_obj(UniValue::VOBJ);
+    qsave_obj.pushKV("mandatory", block_template->getQsaveMandatory());
+    qsave_obj.pushKV("verify_cost", block_template->getQsaveVerifyCost());
+    result.pushKV("qsave", std::move(qsave_obj));
 
     if (consensusParams.signet_blocks) {
         result.pushKV("signet_challenge", HexStr(consensusParams.signet_challenge));

@@ -5,6 +5,8 @@
 
 #include <node/miner.h>
 
+#include <node/qsave_activation.h> // QSAVE: node::QSAVEActivation
+
 #include <chain.h>
 #include <chainparams.h>
 #include <common/args.h>
@@ -12,6 +14,8 @@
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/params.h>
+#include <txdb.h> // QSAVE: CCoinsViewDB::QsavePoolState
+#include <consensus/qsave/profile.h> // QSAVE: target-height profile + per-block verify-cost cap
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <interfaces/types.h>
@@ -47,6 +51,7 @@
 #include <cstddef>
 #include <functional>
 #include <numeric>
+#include <optional> // QSAVE: std::optional<QSAVEProductionProfile>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -121,6 +126,10 @@ void BlockAssembler::resetBlock()
     // These counters do not include coinbase tx
     nBlockTx = 0;
     nFees = 0;
+    // QSAVE: reset the per-block verification-cost accumulator.
+    nBlockQsaveVerifyCost = 0;
+    nBlockQsavePoolReleased = 0;
+    m_qsave_pool_rate_room = -1;
 }
 
 std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
@@ -140,6 +149,44 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     CBlockIndex* pindexPrev = m_chainstate.m_chain.Tip();
     assert(pindexPrev != nullptr);
     nHeight = pindexPrev->nHeight + 1;
+
+    // QSAVE: resolve the deployment/profile state for the block being mined
+    // (nHeight == tip+1). Load the chain's production profile
+    // and derive whether QSAVE optional spends are active at nHeight and the
+    // CONSENSUS_MAX_QSAVE_VERIFY_COST_PER_BLOCK ceiling. LoadQSAVEProfile() returns
+    // nullopt (or loaded==false) for chains/heights with no in-scope profile, in
+    // which case accounting stays inert: no chunk carries a nonzero verify cost,
+    // and any entry whose stale metadata says otherwise is treated as
+    // non-selectable in addChunks(). This is the assembler backstop; ConnectBlock
+    // Phase A remains the consensus authority.
+    m_qsave_optional_active = false;
+    m_qsave_max_verify_cost_per_block = 0;
+    m_qsave_pair_carrier_script.clear();
+    m_qsave_pair_proofs_placed.clear();
+    // QSAVE: gate on the Consensus::Params activation height
+    // (single source shared with consensus/policy/RPC), NOT the profile's hardcoded
+    // height which -qsaveoptionalheight does not update.
+    // QSAVE: the stage for this template's block comes from the one
+    // stage gate, judged on pindexPrev's own chain.
+    const QSAVE::DeploymentState qsave_stage{QSAVEActivationAfter(pindexPrev, m_chainstate.m_chainman).stage};
+    if (const std::optional<QSAVE::QSAVEProductionProfile> qsave_profile{QSAVE::LoadQSAVEProfile(chainparams)};
+        qsave_profile && qsave_profile->loaded && qsave_stage.optional_active) {
+        m_qsave_optional_active = true;
+        m_qsave_max_verify_cost_per_block = qsave_profile->consensus_limits.max_verify_cost_per_block;
+        // QSAVE, PROVISIONAL (the carrier is not final): under the paired carrier the
+        // assembler keeps each spend and its proof transaction together.
+        if (qsave_profile->carrier_kind == QSAVE::CarrierKind::PAIRED_PROOF_TX && qsave_profile->pair.has_value()) {
+            m_qsave_pair_carrier_script = qsave_profile->pair->carrier_script;
+        }
+        // QSAVE (PROVISIONAL; the pool rate limit, off by default): what the
+        // window still allows at this height.
+        if (qsave_profile->recovery.has_value() && qsave_profile->recovery->control.rate_limit_sats != 0) {
+            const QSAVE::recovery::PoolControl& control{qsave_profile->recovery->control};
+            const int64_t used{m_chainstate.CoinsDB().QsavePoolState().ReleasedInWindow(
+                qsave_profile->recovery->recovery_profile_hash, control.rate_window_blocks, nHeight)};
+            m_qsave_pool_rate_room = std::max<int64_t>(0, control.rate_limit_sats - used);
+        }
+    }
 
     pblock->nVersion = m_chainstate.m_chainman.m_versionbitscache.ComputeBlockVersion(pindexPrev, chainparams.GetConsensus());
     // -regtest only: allow overriding block.nVersion with
@@ -240,15 +287,43 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
              Ticks<MillisecondsDouble>(time_2 - time_1),
              Ticks<MillisecondsDouble>(time_2 - time_start));
 
+    // QSAVE: surface the assembled per-block verify-cost total and the mandatory
+    // state for this template's height through the returned CBlockTemplate so the
+    // getblocktemplate RPC can report them without recomputing.
+    // Mandatory mirrors the consensus DeploymentState.mandatory_active decision:
+    // optional active AND nHeight >= qsave_mandatory_height.
+    pblocktemplate->m_qsave_verify_cost = nBlockQsaveVerifyCost;
+    pblocktemplate->m_qsave_mandatory = m_qsave_optional_active && qsave_stage.mandatory_active;
+
     return std::move(pblocktemplate);
 }
 
-bool BlockAssembler::TestChunkBlockLimits(FeePerWeight chunk_feerate, int64_t chunk_sigops_cost) const
+bool BlockAssembler::TestChunkBlockLimits(FeePerWeight chunk_feerate, int64_t chunk_sigops_cost, int64_t chunk_qsave_verify_cost, int64_t chunk_qsave_pool_released) const
 {
+    // QSAVE (pool rate limit): a chunk that would take the block over what the
+    // window allows is left for a later block.
+    if (m_qsave_pool_rate_room >= 0 && chunk_qsave_pool_released > 0 &&
+        nBlockQsavePoolReleased + chunk_qsave_pool_released > m_qsave_pool_rate_room) {
+        return false;
+    }
     if (nBlockWeight + chunk_feerate.size >= m_options.block_max_weight) {
         return false;
     }
     if (nBlockSigOpsCost + chunk_sigops_cost >= MAX_BLOCK_SIGOPS_COST) {
+        return false;
+    }
+    // QSAVE: gate the chunk against the target-height profile's per-block verify-cost
+    // cap (CONSENSUS_MAX_QSAVE_VERIFY_COST_PER_BLOCK), alongside the sigops gate above
+    // and before IncludeBuilderChunk. Only enforced when QSAVE is in
+    // scope at nHeight; when inactive the cap is 0 and any nonzero chunk cost is
+    // treated as stale/non-selectable here so a stale entry can never be templated.
+    if (m_qsave_optional_active) {
+        if (nBlockQsaveVerifyCost + chunk_qsave_verify_cost > m_qsave_max_verify_cost_per_block) {
+            return false;
+        }
+    } else if (chunk_qsave_verify_cost != 0) {
+        // QSAVE not in scope at nHeight but a selected entry carries verify-cost
+        // metadata keyed to a now-inapplicable profile: treat as non-selectable.
         return false;
     }
     return true;
@@ -274,6 +349,11 @@ void BlockAssembler::AddToBlock(const CTxMemPoolEntry& entry)
     nBlockWeight += entry.GetTxWeight();
     ++nBlockTx;
     nBlockSigOpsCost += entry.GetSigOpCost();
+    // QSAVE: accumulate this entry's verify cost into the per-block total. The whole
+    // chunk has already passed TestChunkBlockLimits' cost gate before any AddToBlock
+    // in addChunks(), so this only commits the accepted-chunk cost.
+    nBlockQsaveVerifyCost += entry.GetQsaveVerifyCost();
+    nBlockQsavePoolReleased += entry.GetQsavePoolReleased();
     nFees += entry.GetFee();
 
     if (*m_options.print_modified_fee) {
@@ -308,12 +388,50 @@ void BlockAssembler::addChunks()
         }
 
         int64_t chunk_sig_ops = 0;
+        // QSAVE: sum the chunk's per-entry verify cost alongside sigops, so the
+        // chunk is gated against the per-block cost cap as a whole
+        // (chunk-level not per-tx — a per-tx AddToBlock skip would corrupt
+        // builder/package-feerate state and drop children).
+        int64_t chunk_qsave_verify_cost = 0;
+        int64_t chunk_qsave_pool_released = 0;
         for (const auto& tx : selected_transactions) {
             chunk_sig_ops += tx.get().GetSigOpCost();
+            chunk_qsave_verify_cost += tx.get().GetQsaveVerifyCost();
+            chunk_qsave_pool_released += tx.get().GetQsavePoolReleased();
         }
 
+        // QSAVE, PROVISIONAL (the carrier is not final): the pair or neither. A proof
+        // transaction pays no fee, so it is a chunk of its own at feerate
+        // zero that this loop would never reach. Each spend in this chunk
+        // brings its proof transaction with it, placed immediately after it.
+        // The weight of proof transactions that are not themselves in the
+        // chunk is added to the chunk's for the fit test; a spend whose proof
+        // transaction is not in the pool makes the chunk unselectable.
+        std::vector<const CTxMemPoolEntry*> qsave_pair_proof_after(selected_transactions.size(), nullptr);
+        int64_t qsave_pair_extra_weight{0};
+        bool qsave_pair_ok{true};
+        if (!m_qsave_pair_carrier_script.empty()) {
+            std::set<Txid> in_chunk;
+            for (const auto& tx : selected_transactions) in_chunk.insert(tx.get().GetTx().GetHash());
+            for (size_t k = 0; k < selected_transactions.size(); ++k) {
+                const CTransaction& stx{selected_transactions[k].get().GetTx()};
+                if (stx.vout.empty() || stx.vout.back().scriptPubKey != m_qsave_pair_carrier_script) continue;
+                const CTransaction* proof{m_mempool->GetConflictTx(
+                    COutPoint{stx.GetHash(), static_cast<uint32_t>(stx.vout.size() - 1)})};
+                const CTxMemPoolEntry* proof_entry{proof ? m_mempool->GetEntry(proof->GetHash()) : nullptr};
+                if (proof_entry == nullptr || !proof_entry->IsQsavePairProof()) {
+                    qsave_pair_ok = false;
+                    break;
+                }
+                qsave_pair_proof_after[k] = proof_entry;
+                if (!in_chunk.contains(proof->GetHash())) qsave_pair_extra_weight += proof_entry->GetTxWeight();
+            }
+        }
+        FeePerWeight chunk_feerate_with_proofs{chunk_feerate};
+        chunk_feerate_with_proofs.size += qsave_pair_extra_weight;
+
         // Check to see if this chunk will fit.
-        if (!TestChunkBlockLimits(chunk_feerate, chunk_sig_ops) || !TestChunkTransactions(selected_transactions)) {
+        if (!qsave_pair_ok || !TestChunkBlockLimits(chunk_feerate_with_proofs, chunk_sig_ops, chunk_qsave_verify_cost, chunk_qsave_pool_released) || !TestChunkTransactions(selected_transactions)) {
             // This chunk won't fit, so we skip it and will try the next best one.
             m_mempool->SkipBuilderChunk();
             ++nConsecutiveFailed;
@@ -328,8 +446,15 @@ void BlockAssembler::addChunks()
 
             // This chunk will fit, so add it to the block.
             nConsecutiveFailed = 0;
-            for (const auto& tx : selected_transactions) {
-                AddToBlock(tx);
+            for (size_t k = 0; k < selected_transactions.size(); ++k) {
+                const CTxMemPoolEntry& entry{selected_transactions[k].get()};
+                // A proof transaction that was already placed after its spend.
+                if (m_qsave_pair_proofs_placed.contains(entry.GetTx().GetHash())) continue;
+                AddToBlock(entry);
+                if (qsave_pair_proof_after[k] != nullptr) {
+                    AddToBlock(*qsave_pair_proof_after[k]);
+                    m_qsave_pair_proofs_placed.insert(qsave_pair_proof_after[k]->GetTx().GetHash());
+                }
             }
             pblocktemplate->m_package_feerates.emplace_back(chunk_feerate_vsize);
         }
