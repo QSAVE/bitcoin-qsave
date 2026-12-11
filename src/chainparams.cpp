@@ -46,6 +46,11 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
     if (HasTestOption(args, "bip94")) options.enforce_bip94 = true;
 
+    // QSAVE: -testactivationheight handles buried deployments only. The QSAVE two-stage
+    // heights (qsave_optional_spend_height / qsave_mandatory_height) live directly in
+    // Consensus::Params (not the BuriedDeployment enum); regtest defaults are set in the
+    // CRegTestParams constructor. qsave is therefore (correctly) rejected here as
+    // an invalid -testactivationheight name.
     for (const std::string& arg : args.GetArgs("-testactivationheight")) {
         const auto found{arg.find('@')};
         if (found == std::string::npos) {
@@ -63,6 +68,37 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
             options.activation_heights[*buried_deployment] = *height;
         } else {
             throw std::runtime_error(strprintf("Invalid name (%s) for -testactivationheight=name@height.", arg));
+        }
+    }
+
+    // QSAVE: regtest override for the two-stage QSAVE enforcement heights so functional
+    // tests can pin them low (e.g. mandatory at a low height to exercise mandatory enforcement).
+    // These live directly in Consensus::Params, not the BuriedDeployment enum, so they are
+    // threaded through RegTestOptions and applied in the CRegTestParams constructor.
+    // On non-regtest chains the same two args are refused; that gate lives in
+    // CreateChainParams below.
+    // QSAVE: the -qsave{optional,mandatory}height regtest overrides.
+    if (args.IsArgSet("-qsaveoptionalheight")) {
+        const auto value{args.GetIntArg("-qsaveoptionalheight", 0)};
+        if (value < 0 || value >= std::numeric_limits<int>::max()) {
+            throw std::runtime_error(strprintf("Invalid height value (%d) for -qsaveoptionalheight.", value));
+        }
+        options.qsave_optional_spend_height = static_cast<int>(value);
+    }
+    if (args.IsArgSet("-qsavemandatoryheight")) {
+        const auto value{args.GetIntArg("-qsavemandatoryheight", 0)};
+        if (value < 0 || value >= std::numeric_limits<int>::max()) {
+            throw std::runtime_error(strprintf("Invalid height value (%d) for -qsavemandatoryheight.", value));
+        }
+        options.qsave_mandatory_height = static_cast<int>(value);
+    }
+
+    // QSAVE: regtest-only switch for the activation mode.
+    if (const auto mode{args.GetArg("-qsaveactivation")}) {
+        if (*mode == "signalled") {
+            options.qsave_signalled = true;
+        } else if (*mode != "flag_height") {
+            throw std::runtime_error(strprintf("Invalid -qsaveactivation value '%s'; must be flag_height or signalled.", *mode));
         }
     }
 
@@ -92,6 +128,9 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
             vbparams.min_activation_height = 0;
         }
         bool found = false;
+        // QSAVE: name match below is generic over VersionBitsDeploymentInfo, so
+        // -vbparams qsave:<start>:<timeout>[:<min_activation_height>] resolves to
+        // DEPLOYMENT_QSAVE automatically. No QSAVE-specific branch needed.
         for (int j=0; j < (int)Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++j) {
             if (vDeploymentParams[0] == VersionBitsDeploymentInfo[j].name) {
                 options.version_bits_parameters[Consensus::DeploymentPos(j)] = vbparams;
@@ -116,6 +155,54 @@ const CChainParams &Params() {
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const ChainType chain)
 {
+    // QSAVE: nothing may activate on mainnet in this release. Every
+    // argument that selects a profile, a height or a verifier is refused there,
+    // so none of them can be given and silently do nothing.
+    if (chain == ChainType::MAIN) {
+        // Integration: the switches the carrier line and the seed lane added
+        // are in the list too. (-qsaveregistry and -qsaveregistryhash are
+        // refused on mainnet by the registry loader, with its own message:
+        // node/qsave_registry.cpp.) -qsavestarkverifier and -qsavetestkeylane
+        // are removed options: they stay in this list, and on every other
+        // chain ParseQSAVEArgs refuses them (node/qsave_args.cpp).
+        for (const char* arg : {"-qsaveprofile", "-qsaveoptionalheight", "-qsavemandatoryheight",
+                                "-qsaveactivation", "-qsavetestdoubles", "-qsavestarkverifier",
+                                "-qsavecarrierkind", "-qsavepairplacement", "-qsavetestkeylane",
+                                "-qsaveoptionalmode", "-qsaveseedlane"}) {
+            if (args.IsArgSet(arg)) {
+                throw std::runtime_error(strprintf("QSAVE: %s is refused on mainnet; no QSAVE profile may be loaded on mainnet in this release.", arg));
+            }
+        }
+    }
+    // QSAVE: -qsaveoptionalheight / -qsavemandatoryheight override the compiled
+    // chain default QSAVE heights. They are unconditionally honoured on regtest (applied
+    // in ReadRegTestArgs -> CRegTestParams). On every other chain they are refused, so a
+    // stray height argument cannot fork local consensus on main/testnet/testnet4/signet.
+    // The development network's heights are compiled.
+    if (chain != ChainType::REGTEST &&
+        (args.IsArgSet("-qsaveoptionalheight") || args.IsArgSet("-qsavemandatoryheight"))) {
+        throw std::runtime_error("-qsaveoptionalheight/-qsavemandatoryheight may only be set on regtest.");
+    }
+    // QSAVE: the activation-mode switch is a regtest test hook. The
+    // devnet's mode is compiled; no other chain has one to switch.
+    if (chain != ChainType::REGTEST && args.IsArgSet("-qsaveactivation")) {
+        throw std::runtime_error("-qsaveactivation may only be set on regtest.");
+    }
+    // QSAVE development network: the profile name is valid only on a custom
+    // signet.
+    const bool qsave_devnet_selected{args.GetArg("-qsaveprofile", "") == QSAVEDevnet::PROFILE_NAME};
+    if (qsave_devnet_selected && chain != ChainType::SIGNET) {
+        throw std::runtime_error(strprintf("-qsaveprofile=%s may only be set on a custom signet.", QSAVEDevnet::PROFILE_NAME));
+    }
+    // QSAVE: the development network runs the real lanes and
+    // the real release verifiers. The placeholder switch is gone, and so is
+    // the first devnet profile, which needed it.
+    if (args.IsArgSet("-qsavetestdoubles")) {
+        throw std::runtime_error(strprintf("-qsavetestdoubles has been removed: the development network (-qsaveprofile=%s) runs the real verifiers only.", QSAVEDevnet::PROFILE_NAME));
+    }
+    if (args.GetArg("-qsaveprofile", "") == QSAVEDevnet::WITHDRAWN_PROFILE_NAME) {
+        throw std::runtime_error(strprintf("-qsaveprofile=%s has been withdrawn (it pinned STK1 and placeholder recovery verifiers); the development network profile is %s.", QSAVEDevnet::WITHDRAWN_PROFILE_NAME, QSAVEDevnet::PROFILE_NAME));
+    }
     switch (chain) {
     case ChainType::MAIN:
         return CChainParams::Main();
@@ -126,6 +213,12 @@ std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, c
     case ChainType::SIGNET: {
         auto opts = CChainParams::SigNetOptions{};
         ReadSigNetArgs(args, opts);
+        if (qsave_devnet_selected) {
+            if (!opts.challenge || *opts.challenge == DefaultSignetChallenge()) {
+                throw std::runtime_error(strprintf("-qsaveprofile=%s needs a custom -signetchallenge; it is refused on the default signet.", QSAVEDevnet::PROFILE_NAME));
+            }
+            opts.qsave_devnet = true;
+        }
         return CChainParams::SigNet(opts);
     }
     case ChainType::REGTEST: {

@@ -9,6 +9,8 @@
 #include <versionbits.h>
 #include <versionbits_impl.h>
 
+#include <limits>
+
 using enum ThresholdState;
 
 std::string StateName(ThresholdState state)
@@ -189,6 +191,32 @@ int AbstractThresholdConditionChecker::GetStateSinceHeightFor(const CBlockIndex*
     return pindexPrev->nHeight + 1;
 }
 
+//! QSAVE. The QSAVE stage gate
+//! (node/qsave_activation.cpp) reads the version-bits state of one block, the
+//! block at qsave_optional_spend_height: if the deployment is not ACTIVE for
+//! that block, the stage has failed on this chain for good. The state machine
+//! below has no timeout for it (start-up requires NO_TIMEOUT), so later
+//! signalling would still take it to LOCKED_IN and ACTIVE, and the standard
+//! interfaces would report in force a deployment of which nothing is enforced.
+//! This says whether, for the block after pindexPrev, the gate has failed.
+//! Where it has, the deployment is reported as FAILED: no bit in
+//! ComputeBlockVersion, nothing in GBTStatus, "failed" in Info, and
+//! IsActiveAfter is false. The gate's own question (IsActiveAfter for the
+//! block at the optional height) is not changed by this: there it is true
+//! exactly when the raw state is ACTIVE.
+static bool QSAVEGateFailedAfter(const CBlockIndex* pindexPrev, const Consensus::Params& params,
+                                 Consensus::DeploymentPos pos, ThresholdConditionCache& cache)
+{
+    if (pos != Consensus::DEPLOYMENT_QSAVE) return false;
+    if (params.qsave_activation_mode != Consensus::Params::QSAVEActivationMode::SIGNALLED) return false;
+    const int optional_height{params.qsave_optional_spend_height};
+    if (optional_height < 1 || optional_height == std::numeric_limits<int>::max()) return false;
+    if (pindexPrev == nullptr || pindexPrev->nHeight + 1 < optional_height) return false;
+    const CBlockIndex* anchor{pindexPrev->GetAncestor(optional_height - 1)};
+    if (anchor == nullptr) return false;
+    return VersionBitsConditionChecker(params, pos).GetStateFor(anchor, cache) != ThresholdState::ACTIVE;
+}
+
 BIP9Info VersionBitsCache::Info(const CBlockIndex& block_index, const Consensus::Params& params, Consensus::DeploymentPos id)
 {
     BIP9Info result;
@@ -202,6 +230,12 @@ BIP9Info VersionBitsCache::Info(const CBlockIndex& block_index, const Consensus:
         current_state = checker.GetStateFor(block_index.pprev, m_caches[id]);
         next_state = checker.GetStateFor(&block_index, m_caches[id]);
         result.since = checker.GetStateSinceHeightFor(block_index.pprev, m_caches[id]);
+        // QSAVE: a failed stage gate is reported as FAILED, from the decision block on.
+        if (QSAVEGateFailedAfter(&block_index, params, id, m_caches[id])) next_state = FAILED;
+        if (QSAVEGateFailedAfter(block_index.pprev, params, id, m_caches[id])) {
+            current_state = FAILED;
+            result.since = params.qsave_optional_spend_height;
+        }
     }
 
     result.current_state = StateName(current_state);
@@ -234,6 +268,7 @@ BIP9GBTStatus VersionBitsCache::GBTStatus(const CBlockIndex& block_index, const 
         auto pos = static_cast<Consensus::DeploymentPos>(i);
         VersionBitsConditionChecker checker(params, pos);
         ThresholdState state = checker.GetStateFor(&block_index, m_caches[pos]);
+        if (QSAVEGateFailedAfter(&block_index, params, pos, m_caches[pos])) state = FAILED; // QSAVE: not exposed to GBT
         const VBDeploymentInfo& vbdepinfo = VersionBitsDeploymentInfo[pos];
         BIP9GBTStatus::Info gbtinfo{.bit=params.vDeployments[pos].bit, .mask=checker.Mask(), .gbt_optional_rule=vbdepinfo.gbt_optional_rule};
 
@@ -259,6 +294,7 @@ BIP9GBTStatus VersionBitsCache::GBTStatus(const CBlockIndex& block_index, const 
 bool VersionBitsCache::IsActiveAfter(const CBlockIndex* pindexPrev, const Consensus::Params& params, Consensus::DeploymentPos pos)
 {
     LOCK(m_mutex);
+    if (QSAVEGateFailedAfter(pindexPrev, params, pos, m_caches[pos])) return false; // QSAVE: see QSAVEGateFailedAfter
     return ThresholdState::ACTIVE == VersionBitsConditionChecker(params, pos).GetStateFor(pindexPrev, m_caches[pos]);
 }
 
@@ -271,6 +307,8 @@ static int32_t ComputeBlockVersion(const CBlockIndex* pindexPrev, const Consensu
         VersionBitsConditionChecker checker(params, pos);
         ThresholdState state = checker.GetStateFor(pindexPrev, caches[pos]);
         if (state == ThresholdState::LOCKED_IN || state == ThresholdState::STARTED) {
+            // QSAVE: no signalling for a deployment whose stage gate has failed.
+            if (QSAVEGateFailedAfter(pindexPrev, params, pos, caches[pos])) continue;
             nVersion |= checker.Mask();
         }
     }

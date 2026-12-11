@@ -70,6 +70,25 @@ struct HeadersSyncParams {
 };
 
 /**
+ * QSAVE development network (a custom signet). TEST VALUES ONLY: chosen so that
+ * a local network crosses both stage boundaries in minutes and so that a
+ * coinbase (100 confirmations) matures inside the optional window. None of
+ * these is a proposal for any other network.
+ */
+namespace QSAVEDevnet {
+inline constexpr const char* PROFILE_NAME{"signet-qsave-devnet-v02"};
+//! The first devnet profile (STK1 and placeholder recovery verifiers). Withdrawn.
+inline constexpr const char* WITHDRAWN_PROFILE_NAME{"signet-qsave-devnet-v01"};
+inline constexpr int SIGNAL_PERIOD{20};       //!< blocks per signalling period
+inline constexpr int SIGNAL_THRESHOLD{16};    //!< signalling blocks needed in one period
+inline constexpr int OPTIONAL_HEIGHT{60};     //!< third period boundary: the earliest possible
+inline constexpr int ENFORCEMENT_HEIGHT{120}; //!< mandatory stage
+} // namespace QSAVEDevnet
+
+//! The challenge of the default (global) signet. The QSAVE devnet refuses it.
+std::vector<uint8_t> DefaultSignetChallenge();
+
+/**
  * CChainParams defines various tweakable parameters of a given instance of the
  * Bitcoin system.
  */
@@ -133,6 +152,11 @@ public:
     struct SigNetOptions {
         std::optional<std::vector<uint8_t>> challenge{};
         std::optional<std::vector<std::string>> seeds{};
+        //! QSAVE development network: set when
+        //! the node is started with -qsaveprofile=signet-qsave-devnet-v02 on a
+        //! custom signet. Gives the signet the QSAVE devnet activation
+        //! parameters (QSAVEDevnet below). Refused without a custom challenge.
+        bool qsave_devnet{false};
     };
 
     /**
@@ -152,6 +176,11 @@ public:
         std::unordered_map<Consensus::BuriedDeployment, int> activation_heights{};
         bool fastprune{false};
         bool enforce_bip94{false};
+        std::optional<int> qsave_optional_spend_height{}; // QSAVE: regtest override for consensus.qsave_optional_spend_height
+        std::optional<int> qsave_mandatory_height{}; // QSAVE: regtest override for consensus.qsave_mandatory_height
+        //! QSAVE: regtest switch for the activation mode (-qsaveactivation=signalled),
+        //! so the signalled mode can be tested with trivial proof of work.
+        bool qsave_signalled{false};
     };
 
     static std::unique_ptr<const CChainParams> RegTest(const RegTestOptions& options);

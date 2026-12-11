@@ -70,6 +70,45 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   arith_uint256.cpp
   consensus/merkle.cpp
   consensus/tx_check.cpp
+  # QSAVE: consensus-critical QSAVE module
+  consensus/qsave/bundle.cpp
+  consensus/qsave/carrier.cpp
+  consensus/qsave/pair.cpp
+  consensus/qsave/cost.cpp
+  consensus/qsave/crosscheck.cpp
+  consensus/qsave/message.cpp
+  consensus/qsave/profile.cpp
+  consensus/qsave/registered/anchor_index.cpp # QSAVE: registered route anchor index (in-memory side)
+  consensus/qsave/recovery/routes/seed_release.cpp # QSAVE integration: release by seed proof
+  consensus/qsave/registered/lane.cpp # QSAVE integration: the registered route as a lane of the spend rule
+  consensus/qsave/registered/bip322.cpp # QSAVE: registered route BIP322 source-proof verification (consensus flags)
+  consensus/qsave/registered/record.cpp # QSAVE: registered route QD4 record structure
+  consensus/qsave/registered/registry.cpp # QSAVE: registered route (QD5 Profile S) registry, loader, fail-closed dispatch
+  consensus/qsave/registered/spend_verifier.cpp # QSAVE: registered route spend verifier (the QD5 signature-authority profile)
+  consensus/qsave/registered/multisig_factor.cpp # QSAVE: multisignature second factor (PROPOSED)
+  consensus/qsave/qsave_args_runtime.cpp    # QSAVE: resolved-args storage/getters; kept in the consensus layer so LoadQSAVEProfile has no node-lib link dependency (see file header)
+  consensus/qsave/scripttype.cpp
+  consensus/qsave/seedproof/secp_air.cpp    # QSAVE: measurement of in-circuit secp256k1 k*G over Goldilocks in the STK2 machinery; not consensus-registered, no adapter, no auth modes (see secp_air.h)
+  consensus/qsave/seedproof/ec_complete_air.cpp # QSAVE: complete-formula secp256k1 k*G (RCB Alg 7/9) + cost projection for the composed-vs-segment transport decision (see ec_complete_air.h)
+  consensus/qsave/seedproof/sha_air.cpp     # QSAVE: SHA-256/SHA-512/HMAC-SHA512 AIR in the STK2 machinery; not consensus-registered, no adapter, no auth modes (see sha_air.h)
+  consensus/qsave/seedproof/ripemd160_air.cpp # QSAVE: in-circuit RIPEMD-160 AIR (for HASH160=RIPEMD160(SHA256(serP))); bit-decomposed two-line round, native CheckTrace; not consensus-registered (see ripemd160_air.h)
+  consensus/qsave/seedproof/unified_stark_engine.cpp # QSAVE: unified coset-streamed Fp2 split-composition arity-4 FRI STARK engine
+  consensus/qsave/seedproof/unified_seed_stark.cpp   # QSAVE: single row-stacked narrow STARK for full 3-clause P2WPKH seed proof
+  consensus/qsave/seedproof/qd4_reconstruct.cpp # QSAVE: native QD4 record-layer reconstruction primitives (TH tagged hash, deterministic RFC-8949 CBOR encoder, asset_hash/leaf_context/registration_message/use_authorization_message); the native reference that the wallet reproduces (see qd4_reconstruct.h)
+  consensus/qsave/seedproof/seedproof_adapter.cpp # QSAVE: IQSAVEVerifier adapter for the seed-derivation (HD_WALLET_ROOT) lane
+  consensus/qsave/seedproof/statement.cpp   # QSAVE: native three-clause seed-derivation statement core (prover gate + conformance surface)
+  consensus/qsave/verifier_iface.cpp
+  consensus/qsave/deployment.cpp
+  consensus/qsave/verify.cpp
+  # QSAVE protective recovery
+  consensus/qsave/recovery/record.cpp
+  consensus/qsave/recovery/pool.cpp # QSAVE: the recovery pool control structure as profile data (PROVISIONAL; not final)
+  consensus/qsave/recovery/pool_state.cpp # QSAVE: pool state kept with the UTXO set (not final; behind switches)
+  consensus/qsave/recovery/source.cpp
+  consensus/qsave/recovery/template.cpp
+  consensus/qsave/recovery/redirect.cpp
+  consensus/qsave/recovery/release.cpp
+  consensus/qsave/recovery/routes/route_iface.cpp
   hash.cpp
   primitives/block.cpp
   primitives/transaction.cpp
@@ -237,6 +276,8 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   node/minisketchwrapper.cpp
   node/peerman_args.cpp
   node/psbt.cpp
+  node/qsave_activation.cpp
+  node/qsave_args.cpp
   node/timeoffsets.cpp
   node/transaction.cpp
   node/txdownloadman_impl.cpp

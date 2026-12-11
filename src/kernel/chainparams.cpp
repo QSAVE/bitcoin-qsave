@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <limits> // QSAVE: std::numeric_limits for sentinel activation heights
 #include <map>
 #include <span>
 #include <utility>
@@ -106,6 +107,19 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1815; // 90%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+
+        // QSAVE: NEVER_ACTIVE on mainnet until an activation proposal pins the bit,
+        // start/timeout, threshold, and heights. Heights are
+        // sentinels (max int) so no gate ever fires; the startup self-check forbids
+        // setting qsave_mandatory_height before a registered production verifier exists.
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].bit = 27;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].threshold = 1916; // 95%
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].period = 2016;
+        consensus.qsave_optional_spend_height = std::numeric_limits<int>::max();
+        consensus.qsave_mandatory_height = std::numeric_limits<int>::max();
 
         consensus.nMinimumChainWork = uint256{"0000000000000000000000000000000000000001128750f82f4c366153a3a030"};
         consensus.defaultAssumeValid = uint256{"00000000000000000000ccebd6d74d9194d8dcdc1d177c478e094bfad51ba5ac"}; // 938343
@@ -230,6 +244,16 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1512; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
 
+        // QSAVE: NEVER_ACTIVE on testnet3 until an activation proposal pins values.
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].bit = 27;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].threshold = 1512; // 75%
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].period = 2016;
+        consensus.qsave_optional_spend_height = std::numeric_limits<int>::max();
+        consensus.qsave_mandatory_height = std::numeric_limits<int>::max();
+
         consensus.nMinimumChainWork = uint256{"0000000000000000000000000000000000000000000017dde1c649f3708d14b6"};
         consensus.defaultAssumeValid = uint256{"000000007a61e4230b28ac5cb6b5e5a0130de37ac1faf2f8987d2fa6505b67f4"}; // 4842348
 
@@ -330,6 +354,16 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1512; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
 
+        // QSAVE: NEVER_ACTIVE on testnet4 until an activation proposal pins values.
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].bit = 27;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].threshold = 1512; // 75%
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].period = 2016;
+        consensus.qsave_optional_spend_height = std::numeric_limits<int>::max();
+        consensus.qsave_mandatory_height = std::numeric_limits<int>::max();
+
         consensus.nMinimumChainWork = uint256{"0000000000000000000000000000000000000000000009a0fe15d0177d086304"};
         consensus.defaultAssumeValid = uint256{"0000000002368b1e4ee27e2e85676ae6f9f9e69579b29093e9a82c170bf7cf8a"}; // 123613
 
@@ -404,6 +438,11 @@ public:
     }
 };
 
+std::vector<uint8_t> DefaultSignetChallenge()
+{
+    return "512103ad5e0edad18cb1f0fc0d28a3d4f1f3e445640337489abb10404f2d1e086be430210359ef5021964fe22d6f8e05b2463c9540ce96883fe3b278760f048f5189f2e6c452ae"_hex_v_u8;
+}
+
 /**
  * Signet: test network with an additional consensus parameter (see BIP325).
  */
@@ -416,7 +455,7 @@ public:
         vSeeds.clear();
 
         if (!options.challenge) {
-            bin = "512103ad5e0edad18cb1f0fc0d28a3d4f1f3e445640337489abb10404f2d1e086be430210359ef5021964fe22d6f8e05b2463c9540ce96883fe3b278760f048f5189f2e6c452ae"_hex_v_u8;
+            bin = DefaultSignetChallenge();
             vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_signet), std::end(chainparams_seed_signet));
             vSeeds.emplace_back("seed.signet.bitcoin.sprovoost.nl.");
             vSeeds.emplace_back("seed.signet.achownodes.xyz."); // Ava Chow, only supports x1, x5, x9, x49, x809, x849, xd, x400, x404, x408, x448, xc08, xc48, x40c
@@ -472,6 +511,34 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1815; // 90%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+
+        // QSAVE: NEVER_ACTIVE on signet until an activation proposal pins values.
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].bit = 27;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].threshold = 1815; // 90%
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].period = 2016;
+        consensus.qsave_optional_spend_height = std::numeric_limits<int>::max();
+        consensus.qsave_mandatory_height = std::numeric_limits<int>::max();
+        consensus.qsave_activation_mode = Consensus::Params::QSAVEActivationMode::FLAG_HEIGHT;
+
+        // QSAVE development network. Only a
+        // CUSTOM signet can be one: the default signet keeps the never-active
+        // values above whatever is asked for. Activation is SIGNALLED, the
+        // recommended mode of doc/qsave/activation-design-note.md (PROVISIONAL),
+        // with the test values of QSAVEDevnet.
+        if (options.qsave_devnet && options.challenge && *options.challenge != DefaultSignetChallenge()) {
+            Consensus::BIP9Deployment& dep{consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE]};
+            dep.nStartTime = 0; // signalling counts from the first period boundary
+            dep.nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+            dep.period = QSAVEDevnet::SIGNAL_PERIOD;
+            dep.threshold = QSAVEDevnet::SIGNAL_THRESHOLD;
+            dep.min_activation_height = QSAVEDevnet::OPTIONAL_HEIGHT;
+            consensus.qsave_optional_spend_height = QSAVEDevnet::OPTIONAL_HEIGHT;
+            consensus.qsave_mandatory_height = QSAVEDevnet::ENFORCEMENT_HEIGHT;
+            consensus.qsave_activation_mode = Consensus::Params::QSAVEActivationMode::SIGNALLED;
+        }
 
         // message start is defined as the first 4 bytes of the sha256d of the block script
         HashWriter h{};
@@ -554,6 +621,31 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 108; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 144; // Faster than normal for regtest (144 instead of 2016)
+
+        // QSAVE: test-friendly defaults on regtest. ALWAYS_ACTIVE so functional
+        // tests need not drive the BIP9 cycle; start/timeout/min_activation_height can be
+        // overridden via -vbparams qsave:<start>:<timeout>[:<min_activation_height>] (handled
+        // generically in chainparams.cpp ReadRegTestArgs). qsave_optional_spend_height
+        // defaults to 1 (optional active from block 1); qsave_mandatory_height defaults
+        // to the sentinel (mandatory disabled).
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].bit = 27;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nStartTime = Consensus::BIP9Deployment::ALWAYS_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].min_activation_height = 0; // No activation delay
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].threshold = 108; // 75%
+        consensus.vDeployments[Consensus::DEPLOYMENT_QSAVE].period = 144; // Faster than normal for regtest
+        consensus.qsave_optional_spend_height = 1; // Always optional unless overridden
+        consensus.qsave_mandatory_height = std::numeric_limits<int>::max(); // Mandatory disabled unless overridden
+        // QSAVE: functional tests may pin the two-stage heights low (e.g. to exercise
+        // mandatory enforcement) via -qsaveoptionalheight / -qsavemandatoryheight, threaded
+        // into RegTestOptions by chainparams.cpp ReadRegTestArgs (mirrors activation_heights).
+        if (opts.qsave_optional_spend_height) consensus.qsave_optional_spend_height = *opts.qsave_optional_spend_height; // QSAVE: apply regtest override
+        if (opts.qsave_mandatory_height) consensus.qsave_mandatory_height = *opts.qsave_mandatory_height; // QSAVE: apply regtest override
+        // QSAVE: regtest defaults to FLAG_HEIGHT; -qsaveactivation=signalled
+        // selects SIGNALLED (the test then supplies -vbparams=qsave:... and heights).
+        consensus.qsave_activation_mode = opts.qsave_signalled
+            ? Consensus::Params::QSAVEActivationMode::SIGNALLED
+            : Consensus::Params::QSAVEActivationMode::FLAG_HEIGHT;
 
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};

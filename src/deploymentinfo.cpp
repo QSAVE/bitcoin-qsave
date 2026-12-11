@@ -13,6 +13,14 @@ const std::array<VBDeploymentInfo,Consensus::MAX_VERSION_BITS_DEPLOYMENTS> Versi
         .name = "testdummy",
         .gbt_optional_rule = true,
     },
+    // QSAVE: deployment metadata. The
+    // getblocktemplate rule "qsave" is OPTIONAL for pool software: it is
+    // listed without the "!" prefix and a client that does not name it is
+    // served. The node validates every block it is given either way.
+    VBDeploymentInfo{
+        .name = "qsave",
+        .gbt_optional_rule = true,
+    },
 };
 
 std::string DeploymentName(Consensus::BuriedDeployment dep)

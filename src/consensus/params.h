@@ -36,6 +36,8 @@ constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
+    // QSAVE: BIP9 deployment signalling the QSAVE optional stage.
+    DEPLOYMENT_QSAVE,
     // NOTE: Also add new deployments to VersionBitsDeploymentInfo in deploymentinfo.cpp
     // Removing an entry may require bumping MinBIP9WarningHeight.
     MAX_VERSION_BITS_DEPLOYMENTS
@@ -131,6 +133,40 @@ struct Params {
     uint256 nMinimumChainWork;
     /** By default assume that the signatures in ancestors of this block are valid */
     uint256 defaultAssumeValid;
+
+    // QSAVE: Two-stage activation heights. The optional stage
+    // begins at qsave_optional_spend_height (carrier becomes a reserved namespace,
+    // malformed carriers invalid); mandatory in-scope proof enforcement is gated on
+    // height >= qsave_mandatory_height. Every consensus gate reads the height/profile
+    // of the block being (re)validated (pindex), never the chain tip.
+    //
+    // These two fields are the compiled QSAVE default heights. They are initialised
+    // per chain in kernel/chainparams.cpp: main/testnet3/testnet4/signet default to the
+    // disabled sentinel std::numeric_limits<int>::max() (QSAVE disabled, no gate ever
+    // fires); regtest defaults to optional=1, mandatory=sentinel and may be overridden by
+    // the regtest-only -qsaveoptionalheight / -qsavemandatoryheight args. A height equal
+    // to the sentinel means that stage is disabled. No other chain takes a height
+    // argument (refused in chainparams.cpp CreateChainParams). The running node's
+    // heights are RESOLVED by node::ParseQSAVEArgs and read by LoadQSAVEProfile via
+    // node::GetQSAVEArgs(), then pinned on the loaded QSAVEProductionProfile.
+    int qsave_optional_spend_height;
+    int qsave_mandatory_height;
+
+    // QSAVE activation (doc/qsave/activation-design-note.md).
+    // PROVISIONAL: the mode is the one switch between the two built options.
+    //
+    // FLAG_HEIGHT: the two heights above apply unconditionally.
+    // SIGNALLED:   the two heights apply on a chain if and only if the
+    //              DEPLOYMENT_QSAVE version-bits state of that chain's block at
+    //              height qsave_optional_spend_height is ACTIVE (lock-in at
+    //              least one whole period earlier). On any other chain neither
+    //              stage ever applies. The single reader is
+    //              node::QSAVEStageAfter (node/qsave_activation.h).
+    enum class QSAVEActivationMode : uint8_t {
+        FLAG_HEIGHT,
+        SIGNALLED,
+    };
+    QSAVEActivationMode qsave_activation_mode{QSAVEActivationMode::FLAG_HEIGHT};
 
     /**
      * If true, witness commitments contain a payload equal to a Bitcoin Script solution
