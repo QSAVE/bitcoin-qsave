@@ -1401,6 +1401,10 @@ public:
     /** Return true if we should disconnect the peer for failing an inactivity check. */
     bool ShouldRunInactivityChecks(const CNode& node, NodeClock::time_point now) const;
 
+    /** QSAVE: the configured per-peer connect/handshake timeout window. Reused by
+     *  net_processing for the qsaveprofile negotiation timeout. */
+    std::chrono::seconds GetPeerConnectTimeout() const { return m_peer_connect_timeout; }
+
     bool MultipleManualOrFullOutboundConns(Network net) const EXCLUSIVE_LOCKS_REQUIRED(m_nodes_mutex);
 
 private:

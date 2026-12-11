@@ -15,6 +15,7 @@
 #include <common/bloom.h>
 #include <consensus/amount.h>
 #include <consensus/params.h>
+#include <consensus/qsave/profile.h>
 #include <consensus/validation.h>
 #include <core_memusage.h>
 #include <crypto/siphash.h>
@@ -32,7 +33,9 @@
 #include <netmessagemaker.h>
 #include <node/blockstorage.h>
 #include <node/connection_types.h>
+#include <node/qsave_peer_profile.h>
 #include <node/protocol_version.h>
+#include <node/qsave_args.h> // QSAVE: node::GetQSAVERequirePeers()
 #include <node/timeoffsets.h>
 #include <node/txdownloadman.h>
 #include <node/txorphanage.h>
@@ -413,6 +416,35 @@ struct Peer {
      * timestamp the peer sent in the version message. */
     std::atomic<std::chrono::seconds> m_time_offset{0s};
 
+    /** QSAVE: per-peer qsaveprofile negotiation state.
+     *  Guarded by g_msgproc_mutex (written/read on the message-processing
+     *  thread: set at VERACK send, on qsaveprofile receipt, and in
+     *  SendMessages/GetNodeStateStats). */
+    struct QSAVEState {
+        //! NodeClock::epoch until VERACK is sent/received; the moment from which
+        //! the qsaveprofile negotiation timeout is measured. Touched only on the
+        //! message-processing thread, so it keeps the g_msgproc_mutex guard.
+        NodeClock::time_point m_verack_time GUARDED_BY(NetEventsInterface::g_msgproc_mutex){NodeClock::epoch};
+        //! Whether we have parsed and stored a valid qsaveprofile from this peer.
+        //! Atomic release/acquire flag and the publish point for m_profile and
+        //! m_profile_match: GetNodeStateStats -- which may run WITH or WITHOUT
+        //! g_msgproc_mutex held -- snapshots the negotiation state locklessly via
+        //! this flag, so it (and the two fields below) are intentionally NOT
+        //! GUARDED_BY g_msgproc_mutex. Writers still run under g_msgproc_mutex.
+        std::atomic<bool> m_profile_received{false};
+        //! Whether the received profile matches our local active profile
+        //! (consensus-identity equality). Only meaningful when m_profile_received
+        //! is true. Lockless; published via the release store on the flag above.
+        std::atomic<bool> m_profile_match{false};
+        //! The last parsed qsaveprofile from this peer (safely published once
+        //! m_profile_received is observed true; write-once during the handshake).
+        QSAVEPeerProfile m_profile{};
+    };
+    //! No struct-level guard: m_verack_time carries its own GUARDED_BY, while the
+    //! profile snapshot fields are synchronized locklessly (see above) so that
+    //! GetNodeStateStats can read them whether or not g_msgproc_mutex is held.
+    QSAVEState m_qsave;
+
     explicit Peer(NodeId id, ServiceFlags our_services, bool is_inbound)
         : m_id{id}
         , m_our_services{our_services}
@@ -787,6 +819,12 @@ private:
     TimeOffsets m_outbound_time_offsets{m_warnings};
 
     const Options m_opts;
+
+    /** QSAVE: the local active production profile,
+     *  loaded once at construction (the chain type is fixed for the process
+     *  lifetime). std::nullopt / loaded==false means QSAVE is not configured,
+     *  in which case no qsaveprofile is sent and no peer enforcement runs. */
+    const std::optional<QSAVE::QSAVEProductionProfile> m_qsave_local_profile;
 
     bool RejectIncomingTxs(const CNode& peer) const;
 
@@ -1757,13 +1795,21 @@ bool PeerManagerImpl::HasAllDesirableServiceFlags(ServiceFlags services) const
 
 ServiceFlags PeerManagerImpl::GetDesirableServiceFlags(ServiceFlags services) const
 {
+    // QSAVE: when this node requires QSAVE peers (-qsavepeerrequire=1), the
+    // QSAVE service bit is part of what makes an outbound peer desirable, so
+    // HasAllDesirableServiceFlags() rejects non-QSAVE peers during VERSION
+    // processing for connection types that expect desirable services. Inbound,
+    // MANUAL, and FEELER connections do not go through that gate
+    // (CNode::ExpectServicesFromConn() returns false for them), so they are
+    // enforced separately in the NetMsgType::VERSION handler below.
+    const ServiceFlags qsave{node::GetQSAVERequirePeers() ? NODE_QSAVE_REQUIRED : NODE_NONE};
     if (services & NODE_NETWORK_LIMITED) {
         // Limited peers are desirable when we are close to the tip.
         if (ApproximateBestBlockDepth() < NODE_NETWORK_LIMITED_ALLOW_CONN_BLOCKS) {
-            return ServiceFlags(NODE_NETWORK_LIMITED | NODE_WITNESS);
+            return ServiceFlags(NODE_NETWORK_LIMITED | NODE_WITNESS | qsave);
         }
     }
-    return ServiceFlags(NODE_NETWORK | NODE_WITNESS);
+    return ServiceFlags(NODE_NETWORK | NODE_WITNESS | qsave);
 }
 
 PeerRef PeerManagerImpl::GetPeerRef(NodeId id) const
@@ -1837,6 +1883,23 @@ bool PeerManagerImpl::GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats) c
         }
     }
     stats.time_offset = peer->m_time_offset;
+
+    // QSAVE: expose qsaveprofile negotiation state to
+    // getpeerinfo. This must NOT take g_msgproc_mutex: GetNodeStateStats is also
+    // reached from the message-processing context (e.g. ConnmanTestMsg::Handshake)
+    // which already holds that lock, and re-locking a non-recursive mutex aborts
+    // under DEBUG_LOCKORDER. Instead read the negotiation snapshot locklessly --
+    // m_profile_received is an acquire flag published (release) after m_profile and
+    // m_profile_match, so observing it true makes those reads race-free for the
+    // write-once handshake (best-effort display stats).
+    stats.m_qsave_required = (peer->m_their_services.load() & NODE_QSAVE_REQUIRED) != 0;
+    const bool qsave_received = peer->m_qsave.m_profile_received.load(std::memory_order_acquire);
+    stats.m_qsave_profile_received = qsave_received;
+    stats.m_qsave_profile_match = peer->m_qsave.m_profile_match.load(std::memory_order_relaxed);
+    if (qsave_received) {
+        stats.m_qsave_activation_id = peer->m_qsave.m_profile.activation_id;
+        stats.m_qsave_mandatory_height = peer->m_qsave.m_profile.mandatory_height;
+    }
 
     return true;
 }
@@ -2014,7 +2077,8 @@ PeerManagerImpl::PeerManagerImpl(CConnman& connman, AddrMan& addrman,
       m_mempool(pool),
       m_txdownloadman(node::TxDownloadOptions{pool, m_rng, opts.deterministic_rng}),
       m_warnings{warnings},
-      m_opts{opts}
+      m_opts{opts},
+      m_qsave_local_profile{QSAVE::LoadQSAVEProfile(chainman.GetParams())}
 {
     // While Erlay support is incomplete, it must be enabled explicitly via -txreconciliation.
     // This argument can go away after Erlay support is complete.
@@ -3608,6 +3672,22 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
             // messages are only ever added but cannot replace existing ones.
             m_addrman.SetServices(pfrom.addr, nServices);
         }
+        // QSAVE: when this node requires QSAVE peers (-qsavepeerrequire=1), every
+        // connection type must advertise NODE_QSAVE_REQUIRED. The desirability
+        // gate below only runs for connection types where
+        // ExpectServicesFromConn() is true (OUTBOUND_FULL_RELAY/BLOCK_RELAY/
+        // ADDR_FETCH/PRIVATE_BROADCAST), so it never engages for INBOUND, MANUAL
+        // (-connect/-addnode), or FEELER peers. Enforce the requirement here for
+        // all connection types so a non-QSAVE manual peer cannot stay connected.
+        if (node::GetQSAVERequirePeers() && !(nServices & NODE_QSAVE_REQUIRED))
+        {
+            LogInfo("peer does not advertise qsave-required services (%08x offered, %08x expected), %s",
+                    nServices,
+                    NODE_QSAVE_REQUIRED,
+                    pfrom.DisconnectMsg());
+            pfrom.fDisconnect = true;
+            return;
+        }
         if (pfrom.ExpectServicesFromConn() && !HasAllDesirableServiceFlags(nServices))
         {
             LogDebug(BCLog::NET, "peer does not offer the expected services (%08x offered, %08x expected), %s",
@@ -3892,6 +3972,17 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         }
 
         pfrom.fSuccessfullyConnected = true;
+
+        // QSAVE: begin the qsaveprofile negotiation
+        // window at VERACK and, if we have a loaded local profile and the peer
+        // advertised NODE_QSAVE_REQUIRED, send our profile so the peer can match.
+        peer.m_qsave.m_verack_time = NodeClock::now();
+        if (m_qsave_local_profile && m_qsave_local_profile->loaded &&
+            (peer.m_their_services.load() & NODE_QSAVE_REQUIRED)) {
+            MakeAndPushMessage(
+                pfrom, NetMsgType::QSAVEPROFILE,
+                BuildQSAVEPeerProfile(*m_qsave_local_profile, node::GetQSAVEAdvertiseRequired()));
+        }
         return;
     }
 
@@ -4019,6 +4110,45 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
             LogDebug(BCLog::PRIVBROADCAST, "Ignoring incoming message '%s', %s", msg_type, pfrom.LogPeer());
             return;
         }
+    }
+
+    if (msg_type == NetMsgType::QSAVEPROFILE) {
+        // QSAVE: parse and store the peer's advertised
+        // profile, compare against our local active profile, and (under
+        // -qsavepeerrequire=1) disconnect on mismatch. A deserialization
+        // failure throws and is caught by ProcessMessages; nothing is recorded,
+        // so the negotiation-timeout path below will still disconnect the peer.
+        //
+        // Write-once: a peer sends exactly one qsaveprofile during the handshake.
+        // Ignore any duplicate so the non-atomic m_profile is never rewritten while
+        // a lockless GetNodeStateStats reader (which snapshots m_profile after
+        // observing the m_profile_received acquire flag) may be reading it — closing
+        // the data race opened when GetNodeStateStats stopped taking g_msgproc_mutex.
+        if (peer.m_qsave.m_profile_received.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        QSAVEPeerProfile their_profile;
+        vRecv >> their_profile;
+
+        peer.m_qsave.m_profile = their_profile;
+        const bool match =
+            m_qsave_local_profile && m_qsave_local_profile->loaded &&
+            their_profile.IdentityMatches(
+                BuildQSAVEPeerProfile(*m_qsave_local_profile,
+                                      node::GetQSAVEAdvertiseRequired()));
+        peer.m_qsave.m_profile_match.store(match, std::memory_order_relaxed);
+        // Publish LAST with release so a lockless acquire-load of m_profile_received
+        // in GetNodeStateStats also observes m_profile and m_profile_match. (This
+        // store runs under g_msgproc_mutex, which orders it against other writers.)
+        peer.m_qsave.m_profile_received.store(true, std::memory_order_release);
+
+        if (node::GetQSAVERequirePeers() && !match) {
+            LogInfo("qsave-required: peer qsaveprofile does not match local profile, %s",
+                    pfrom.DisconnectMsg());
+            pfrom.fDisconnect = true;
+        }
+        return;
     }
 
     if (msg_type == NetMsgType::ADDR || msg_type == NetMsgType::ADDRV2) {
@@ -5761,6 +5891,21 @@ bool PeerManagerImpl::SendMessages(CNode& node)
         return true;
     }
 
+    // QSAVE: negotiation timeout. Under
+    // -qsavepeerrequire=1, a peer that advertised NODE_QSAVE_REQUIRED but has
+    // not delivered a valid qsaveprofile within the version-handshake timeout
+    // window after VERACK is disconnected. A silent peer is never treated as
+    // matched.
+    if (node::GetQSAVERequirePeers() && !peer.m_qsave.m_profile_received &&
+        (peer.m_their_services.load() & NODE_QSAVE_REQUIRED) &&
+        peer.m_qsave.m_verack_time != NodeClock::epoch &&
+        now > peer.m_qsave.m_verack_time + m_connman.GetPeerConnectTimeout()) {
+        LogInfo("qsaveprofile-timeout: peer advertised NODE_QSAVE_REQUIRED but sent no qsaveprofile, %s",
+                node.DisconnectMsg());
+        node.fDisconnect = true;
+        return true;
+    }
+
     MaybeSendPing(node, peer, now);
 
     // MaybeSendPing may have marked peer for disconnection
@@ -6018,7 +6163,11 @@ bool PeerManagerImpl::SendMessages(CNode& node)
                         tx_relay->m_tx_inventory_to_send.erase(wtxid);
 
                         // Don't send transactions that peers will not put into their mempool
-                        if (txinfo.fee < filterrate.GetFee(txinfo.vsize)) {
+                        // QSAVE, PROVISIONAL (the carrier is not final): a paired proof
+                        // transaction pays no fee and is announced whatever the
+                        // peer's fee filter; without it the peer cannot accept
+                        // the spend it belongs to.
+                        if (!txinfo.qsave_pair_proof && txinfo.fee < filterrate.GetFee(txinfo.vsize)) {
                             continue;
                         }
                         if (tx_relay->m_bloom_filter) {
@@ -6076,7 +6225,11 @@ bool PeerManagerImpl::SendMessages(CNode& node)
                             continue;
                         }
                         // Peer told you to not send transactions at that feerate? Don't bother sending it.
-                        if (txinfo.fee < filterrate.GetFee(txinfo.vsize)) {
+                        // QSAVE, PROVISIONAL (the carrier is not final): a paired proof
+                        // transaction pays no fee and is announced whatever the
+                        // peer's fee filter; without it the peer cannot accept
+                        // the spend it belongs to.
+                        if (!txinfo.qsave_pair_proof && txinfo.fee < filterrate.GetFee(txinfo.vsize)) {
                             continue;
                         }
                         if (tx_relay->m_bloom_filter && !tx_relay->m_bloom_filter->IsRelevantAndUpdate(*txinfo.tx)) continue;

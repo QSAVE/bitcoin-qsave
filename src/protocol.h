@@ -264,6 +264,13 @@ inline constexpr const char* WTXIDRELAY{"wtxidrelay"};
  * txreconciliation, as described by BIP 330.
  */
 inline constexpr const char* SENDTXRCNCL{"sendtxrcncl"};
+/**
+ * The qsaveprofile message advertises the sender's active QSAVE profile so a
+ * peer can verify that both nodes enforce the same QSAVE consensus parameters.
+ * Sent after the VERSION/VERACK handshake to peers advertising
+ * NODE_QSAVE_REQUIRED. QSAVE fork extension; not described by any BIP.
+ */
+inline constexpr const char* QSAVEPROFILE{"qsaveprofile"};
 }; // namespace NetMsgType
 
 /** All known message types (see above). Keep this in the same order as the list of messages above. */
@@ -303,6 +310,7 @@ inline const std::array ALL_NET_MESSAGE_TYPES{std::to_array<std::string>({
     NetMsgType::CFCHECKPT,
     NetMsgType::WTXIDRELAY,
     NetMsgType::SENDTXRCNCL,
+    NetMsgType::QSAVEPROFILE,
 })};
 
 /** nServices flags */
@@ -328,6 +336,12 @@ enum ServiceFlags : uint64_t {
 
     // NODE_P2P_V2 means the node supports BIP324 transport
     NODE_P2P_V2 = (1 << 11),
+
+    // NODE_QSAVE_REQUIRED indicates that the node requires QSAVE-protected
+    // spends and will only remain connected to peers that also advertise this
+    // bit when -qsavepeerrequire=1. This is an experimental service bit for the
+    // QSAVE fork network (see the bits 24-31 reservation note below).
+    NODE_QSAVE_REQUIRED = (1 << 24),
 
     // Bits 24-31 are reserved for temporary experiments. Just pick a bit that
     // isn't getting used, or one not being used much, and notify the

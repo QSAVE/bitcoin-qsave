@@ -10,6 +10,7 @@
 #include <chainparams.h>
 #include <clientversion.h>
 #include <common/args.h>
+#include <consensus/qsave/profile.h> // QSAVE: LoadQSAVEProfile (getpeerinfo reports QSAVE fields only with a profile loaded)
 #include <core_io.h>
 #include <hash.h>
 #include <net_permissions.h>
@@ -200,6 +201,11 @@ static RPCMethod getpeerinfo()
                                                               "best capture connection behaviors."},
                     {RPCResult::Type::STR, "transport_protocol_type", "Type of transport protocol: \n" + Join(TRANSPORT_TYPE_DOC, ",\n") + ".\n"},
                     {RPCResult::Type::STR, "session_id", "The session ID for this connection, or \"\" if there is none (\"v2\" transport protocol only).\n"},
+                    {RPCResult::Type::BOOL, "qsave_required", /*optional=*/true, "(the five qsave_ fields are present only when this node has a QSAVE profile loaded) Whether this peer advertised the NODE_QSAVE_REQUIRED service bit in its VERSION message"},
+                    {RPCResult::Type::BOOL, "qsave_profile_received", /*optional=*/true, "Whether this peer has delivered a structurally valid qsaveprofile message"},
+                    {RPCResult::Type::BOOL, "qsave_profile_match", /*optional=*/true, "Whether the peer's qsaveprofile matched this node's active QSAVE profile (false until a profile is received)"},
+                    {RPCResult::Type::STR_HEX, "qsave_activation_id", /*optional=*/true, "The activation_id from the peer's qsaveprofile (all-zero until a profile is received)"},
+                    {RPCResult::Type::NUM, "qsave_mandatory_height", /*optional=*/true, "The mandatory_height from the peer's qsaveprofile (0 until a profile is received)"},
                 }},
             }},
         },
@@ -217,6 +223,7 @@ static RPCMethod getpeerinfo()
     connman.GetNodeStats(vstats);
 
     UniValue ret(UniValue::VARR);
+    const bool qsave_profile_loaded{QSAVE::LoadQSAVEProfile(Params()).has_value()}; // QSAVE
 
     for (const CNodeStats& stats : vstats) {
         UniValue obj(UniValue::VOBJ);
@@ -307,6 +314,16 @@ static RPCMethod getpeerinfo()
         obj.pushKV("connection_type", ConnectionTypeAsString(stats.m_conn_type));
         obj.pushKV("transport_protocol_type", TransportTypeAsString(stats.m_transport_type));
         obj.pushKV("session_id", stats.m_session_id);
+        // QSAVE: only a node with a QSAVE profile loaded reports these. On a
+        // chain or a node with none (mainnet in this release, -qsave=off) the
+        // result is upstream's, field for field.
+        if (qsave_profile_loaded) {
+            obj.pushKV("qsave_required", statestats.m_qsave_required);
+            obj.pushKV("qsave_profile_received", statestats.m_qsave_profile_received);
+            obj.pushKV("qsave_profile_match", statestats.m_qsave_profile_match);
+            obj.pushKV("qsave_activation_id", statestats.m_qsave_activation_id.GetHex());
+            obj.pushKV("qsave_mandatory_height", statestats.m_qsave_mandatory_height);
+        }
 
         ret.push_back(std::move(obj));
     }

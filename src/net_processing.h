@@ -66,6 +66,12 @@ struct CNodeStateStats {
     ServiceFlags their_services;
     int64_t presync_height{-1};
     std::chrono::seconds time_offset{0};
+    //! QSAVE: peer QSAVE handshake state for getpeerinfo.
+    bool m_qsave_required{false};
+    bool m_qsave_profile_received{false};
+    bool m_qsave_profile_match{false};
+    uint256 m_qsave_activation_id{};
+    int32_t m_qsave_mandatory_height{0};
 };
 
 struct PeerManagerInfo {
