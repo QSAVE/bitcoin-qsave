@@ -1,0 +1,409 @@
+{
+  "authority_profile": "0x02",
+  "authority_secret_derivation": [
+    {
+      "authority_secret": "681979f125597cc00e1b50990b03a535e2be48763fb28f720919dc8bbb226b2d",
+      "cx": "009fb09d12249482d1ef434c18c2b7729f1c457c5369be388127e8fe98bbc9cb",
+      "leaf_context": "030303030303030303030303030303030303030303030303030303030303030303030303030303",
+      "wallet_seed": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4"
+    },
+    {
+      "authority_secret": "a87fb727be6ecd6284fcfe6584497c35c378123c3fd42f5f53b4fc92ee77cad8",
+      "cx": "2081db080d92f12dd58adf9f044518a5a334a649a71662c801c39000eb999150",
+      "leaf_context": "030303030303030303030303030303030303030303030303030303030303030303030303030303",
+      "wallet_seed": "0909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909"
+    }
+  ],
+  "bip32": [
+    {
+      "chain_code": "47fdacbd0f1097043b78c63c20c34ef4ed9a111d980047ad16282c7ae6236141",
+      "path": {
+        "elements": [
+          {
+            "hardened": true,
+            "index": 0
+          }
+        ],
+        "string": "m/0'"
+      },
+      "private_key": "edb2e14f9ee77d26dd93b4ecede8d16ed408ce149b6cd80b0715a2d911a0afea",
+      "seed": "000102030405060708090a0b0c0d0e0f"
+    },
+    {
+      "chain_code": "2a7857631386ba23dacac34180dd1983734e444fdbf774041578e9b6adb37c19",
+      "path": {
+        "elements": [
+          {
+            "hardened": true,
+            "index": 0
+          },
+          {
+            "hardened": false,
+            "index": 1
+          }
+        ],
+        "string": "m/0'/1"
+      },
+      "private_key": "3c6cb8d0f6a264c91ea8b5030fadaa8e538b020f0a387421a12de9319dc93368",
+      "seed": "000102030405060708090a0b0c0d0e0f"
+    }
+  ],
+  "commitment_parity": [
+    {
+      "cx": "a5b9a2227cf69461086b9f873570577d3013a3426d29faae2b08c8d6d662c061",
+      "secret": "0707070707070707070707070707070707070707070707070707070707070707"
+    },
+    {
+      "cx": "122db3ded2e0dcc627fce0eb1846fc8c51e4940c7e2da69cd324e6f40df365d2",
+      "secret": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    }
+  ],
+  "generated_by": "qsave-seedproof-core examples/emit_fixture.rs (values computed + self-verified by the reference core)",
+  "informational_stk1_rotation_proof_sizes": {
+    "note": "existing rotation lane, byte-parity prover; the seed statement extrapolates to ~256 KB.",
+    "num_outputs_1_bytes": 84853,
+    "num_outputs_3_bytes": 99557
+  },
+  "notes": [
+    "authority_profile 0x02 (QD4-POK-v2): these vectors are the NEW standard-Poseidon commitment. Profile 0x01 (QD4-POK-v1) is the OLD constant-free TraceHash commitment; the two are DISTINCT so a 0x01 record is never reinterpreted as Poseidon.",
+    "COMMIT is the standard round-constant Goldilocks/Poseidon sponge (poseidon.h PoseidonHash, 30 rounds, rate 8/cap 4, length-domain-sep state[11]+=8) over an INJECTIVE 8x32-bit big-endian packing: limb[i]=S[4i]<<24|S[4i+1]<<16|S[4i+2]<<8|S[4i+3], each < 2^32 < p. cx MUST be byte-identical to the chain AuthorityCommitment.",
+    "BIP32/BIP86 values are locked against bitcoinjs-lib ground truth.",
+    "A conformant implementation reproduces commitment_parity, authority_secret_derivation, bip32, script exactly, and returns the stated accept/reason for every statement case.",
+    "path.elements[].index is the un-hardened index; apply 0x80000000 for hardened in CKD."
+  ],
+  "schema": "qsave-seedproof-vectors/v1",
+  "script": [
+    {
+      "path": {
+        "elements": [
+          {
+            "hardened": true,
+            "index": 44
+          },
+          {
+            "hardened": true,
+            "index": 0
+          },
+          {
+            "hardened": true,
+            "index": 0
+          },
+          {
+            "hardened": false,
+            "index": 0
+          },
+          {
+            "hardened": false,
+            "index": 0
+          }
+        ],
+        "string": "m/44'/0'/0'/0/0"
+      },
+      "private_key": "e284129cc0922579a535bbf4d1a3b25773090d28c909bc0fed73b5e0222cc372",
+      "script_pub_key": "76a914d986ed01b7a22225a70edbf2ba7cfb63a15cb3aa88ac",
+      "seed": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "source_family": "p2pkh"
+    },
+    {
+      "path": {
+        "elements": [
+          {
+            "hardened": true,
+            "index": 49
+          },
+          {
+            "hardened": true,
+            "index": 0
+          },
+          {
+            "hardened": true,
+            "index": 0
+          },
+          {
+            "hardened": false,
+            "index": 0
+          },
+          {
+            "hardened": false,
+            "index": 0
+          }
+        ],
+        "string": "m/49'/0'/0'/0/0"
+      },
+      "private_key": "508c73a06f6b6c817238ba61be232f5080ea4616c54f94771156934666d38ee3",
+      "script_pub_key": "a9143fb6e95812e57bb4691f9a4a628862a61a4f769b87",
+      "seed": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "source_family": "p2shP2wpkh"
+    },
+    {
+      "path": {
+        "elements": [
+          {
+            "hardened": true,
+            "index": 84
+          },
+          {
+            "hardened": true,
+            "index": 0
+          },
+          {
+            "hardened": true,
+            "index": 0
+          },
+          {
+            "hardened": false,
+            "index": 0
+          },
+          {
+            "hardened": false,
+            "index": 0
+          }
+        ],
+        "string": "m/84'/0'/0'/0/0"
+      },
+      "private_key": "4604b4b710fe91f584fff084e1a9159fe4f8408fff380596a604948474ce4fa3",
+      "script_pub_key": "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2",
+      "seed": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "source_family": "p2wpkh"
+    },
+    {
+      "path": {
+        "elements": [
+          {
+            "hardened": true,
+            "index": 86
+          },
+          {
+            "hardened": true,
+            "index": 0
+          },
+          {
+            "hardened": true,
+            "index": 0
+          },
+          {
+            "hardened": false,
+            "index": 0
+          },
+          {
+            "hardened": false,
+            "index": 0
+          }
+        ],
+        "string": "m/86'/0'/0'/0/0"
+      },
+      "private_key": "41f41d69260df4cf277826a9b65a3717e4eeddbeedf637f212ca096576479361",
+      "script_pub_key": "5120a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c",
+      "seed": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "source_family": "p2trKeyPath"
+    }
+  ],
+  "statement_negative": [
+    {
+      "description": "foreign seed + victim script (THE soundness case)",
+      "expect": "reject",
+      "public": {
+        "cx": "bb6bd39346f3102a692bd987b92052df9bb4212ae6cc923e694d90478c0e3878",
+        "ppih": "abababababababababababababababababababababababababababababababab",
+        "source_family": "p2wpkh",
+        "spent_amount": 100000,
+        "spent_script_pub_key": "0014d892f575f44ee8e49d32ea9b3b368c7cc590af23"
+      },
+      "reason": "ScriptMismatch",
+      "witness": {
+        "leaf_context": "03030303030303030303030303030303030303030303030303030303030303030303030303030303",
+        "path": {
+          "elements": [
+            {
+              "hardened": true,
+              "index": 84
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 5
+            }
+          ],
+          "string": "m/84'/0'/0'/0/5"
+        },
+        "wallet_seed": "09090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909"
+      }
+    },
+    {
+      "description": "wrong Cx",
+      "expect": "reject",
+      "public": {
+        "cx": "0100000000000000000000000000000000000000000000000000000000000000",
+        "ppih": "abababababababababababababababababababababababababababababababab",
+        "source_family": "p2wpkh",
+        "spent_amount": 100000,
+        "spent_script_pub_key": "0014d892f575f44ee8e49d32ea9b3b368c7cc590af23"
+      },
+      "reason": "CommitmentMismatch",
+      "witness": {
+        "leaf_context": "03030303030303030303030303030303030303030303030303030303030303030303030303030303",
+        "path": {
+          "elements": [
+            {
+              "hardened": true,
+              "index": 84
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 5
+            }
+          ],
+          "string": "m/84'/0'/0'/0/5"
+        },
+        "wallet_seed": "07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"
+      }
+    },
+    {
+      "description": "wrong path",
+      "expect": "reject",
+      "public": {
+        "cx": "195c39ab0ac35c447cce3252d8ef1a08e63622824d111173077f25a1bdf2910c",
+        "ppih": "abababababababababababababababababababababababababababababababab",
+        "source_family": "p2wpkh",
+        "spent_amount": 100000,
+        "spent_script_pub_key": "0014d892f575f44ee8e49d32ea9b3b368c7cc590af23"
+      },
+      "reason": "ScriptMismatch",
+      "witness": {
+        "leaf_context": "03030303030303030303030303030303030303030303030303030303030303030303030303030303",
+        "path": {
+          "elements": [
+            {
+              "hardened": true,
+              "index": 84
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 6
+            }
+          ],
+          "string": "m/84'/0'/0'/0/6"
+        },
+        "wallet_seed": "07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"
+      }
+    },
+    {
+      "description": "unbound (zero) PPIH",
+      "expect": "reject",
+      "public": {
+        "cx": "195c39ab0ac35c447cce3252d8ef1a08e63622824d111173077f25a1bdf2910c",
+        "ppih": "0000000000000000000000000000000000000000000000000000000000000000",
+        "source_family": "p2wpkh",
+        "spent_amount": 100000,
+        "spent_script_pub_key": "0014d892f575f44ee8e49d32ea9b3b368c7cc590af23"
+      },
+      "reason": "PpihUnbound",
+      "witness": {
+        "leaf_context": "03030303030303030303030303030303030303030303030303030303030303030303030303030303",
+        "path": {
+          "elements": [
+            {
+              "hardened": true,
+              "index": 84
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 5
+            }
+          ],
+          "string": "m/84'/0'/0'/0/5"
+        },
+        "wallet_seed": "07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"
+      }
+    }
+  ],
+  "statement_positive": [
+    {
+      "description": "consistent seed/path/script/Cx/ppih",
+      "expect": "accept",
+      "public": {
+        "cx": "195c39ab0ac35c447cce3252d8ef1a08e63622824d111173077f25a1bdf2910c",
+        "ppih": "abababababababababababababababababababababababababababababababab",
+        "source_family": "p2wpkh",
+        "spent_amount": 100000,
+        "spent_script_pub_key": "0014d892f575f44ee8e49d32ea9b3b368c7cc590af23"
+      },
+      "witness": {
+        "leaf_context": "03030303030303030303030303030303030303030303030303030303030303030303030303030303",
+        "path": {
+          "elements": [
+            {
+              "hardened": true,
+              "index": 84
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": true,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 0
+            },
+            {
+              "hardened": false,
+              "index": 5
+            }
+          ],
+          "string": "m/84'/0'/0'/0/5"
+        },
+        "wallet_seed": "07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707"
+      }
+    }
+  ]
+}

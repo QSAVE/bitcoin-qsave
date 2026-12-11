@@ -1,0 +1,105 @@
+{
+  "_comment": "QSAVE byte-level worked example: P2WPKH spend under HD_WALLET_ROOT, single input, PER_TRANSACTION aggregation, regtest profile. All *_wire hex strings are NATURAL (on-wire) byte order, matching Bitcoin Core uint256 m_data after CSHA256::Finalize. Direct-authorization and proof-public-input roots are computed from the implemented v1 direct-STARK layout. These vectors are regenerated from the maintained independent generator and loaded by src/test/qsave_message_tests.cpp.",
+  "profile": {
+    "chain": "regtest",
+    "proof_system_id": 1,
+    "bundle_version": 1,
+    "aggregation_mode": "PER_TRANSACTION",
+    "network_id_wire": "f286e31372248efbf200dd5088f0bccde9a348576c9b975dc65b92efc127b871",
+    "activation_id_wire": "77c8a3c60a85e6b0e69c0e6355827855a478e50c306e8528047d00a67d0595da",
+    "canonical_encoding_id_wire": "7fbe88006fdf21fd45c8e3e5958f87fce40f4127f0969b3f1bd67960b20ab3b3",
+    "carrier_format_id_wire": "190a3a297b6c361d971f71f532bc97e8f03dcaefe011959b1a565356fffdcf0c",
+    "cost_table_id_wire": "05c9216b2e632d2a8787b7d9179bf8373c91aa7ab4669e3ac6d66faaaae2d6a3",
+    "verifier_id_wire": "3ba08420314a44f2f632a8e74a686a717b7ddba5c9ddfcec4ab691d037d66bc4",
+    "verifier_id_note": "Test verifier id: TaggedHash('QSAVE/v1/regtest-fake-verifier-id') over an EMPTY message.",
+    "proof_shape_id_wire": "734c02666b15ad207596b87b77353448ae5c70330562ba3c54ca4d5146381abb",
+    "consensus_domain_wire": "d2a362cbce414cb3a5202e41e77efb45ac98f72df11bfd3d4ddb41df5f01dfbb",
+    "spend_magic_hex": "21cd447feb301b7dd8317c3d153d3d4f"
+  },
+  "inputs": {
+    "claim": {
+      "input_index": 0,
+      "prevout_txid_wire": "abababababababababababababababababababababababababababababababab",
+      "prevout_txid_display": "abababababababababababababababababababababababababababababababab",
+      "prevout_vout": 0,
+      "prevout_script_type": "P2WPKH(3)",
+      "auth_mode": "HD_WALLET_ROOT(0)",
+      "commitment_id_wire": "9c08d6b266a594b195eaf069c84317e3c6690baf5a0750707c50fb1a0b95ff61",
+      "policy_id_wire": "0000000000000000000000000000000000000000000000000000000000000000",
+      "proof_descriptor_index": 0,
+      "aggregate_claim_index": 0,
+      "claim_metadata_hash_wire": "53186fea7fca2f72b698ab439b740039b53ef8dc6abcfa655855820fa3cc0bbb"
+    },
+    "spent_output": {
+      "amount_satoshis": 100000,
+      "script_pub_key_hex": "001489abcdefabbaabbaabbaabbaabbaabbaabbaabba",
+      "script_pub_key_note": "OP_0 PUSH20 <hash160>"
+    },
+    "transaction": {
+      "version": 2,
+      "lock_time": 0,
+      "input_sequence": 4294967295,
+      "vout": [
+        {
+          "index": 0,
+          "value": 90000,
+          "script_pub_key_hex": "001400112233445566778899aabbccddeeff00112233",
+          "is_qsave_carrier": false,
+          "note": "ordinary P2WPKH payment"
+        },
+        {
+          "index": 1,
+          "value": 0,
+          "is_qsave_carrier": true,
+          "note": "QSAVE spend carrier (BINDING_DATA chunk)"
+        },
+        {
+          "index": 2,
+          "value": 0,
+          "is_qsave_carrier": true,
+          "note": "QSAVE spend carrier (PROOF_PAYLOAD chunk)"
+        }
+      ]
+    }
+  },
+  "intermediate_hashes": {
+    "binding_claims_root_wire": "c2fd1bab60685d4c056c1c9d9d282310b5fe8e2e44cb8a7554c1cce174bc00e3",
+    "descriptor_claims_root_wire": "9ef0785938a08216d3e6c248b98f83eaa284eb50868be4c3952e4e698557d0c8",
+    "authorization_proofs_root_wire": "219ac5da4ec72f51b0b3382aeae601a21183c6a014ab1df66bdf0d89206f4a8b",
+    "direct_authorization_public_inputs_root_wire": "0b209a5e18a630a984aa87759e9aede37387d22b89d60d46017429a44e45ee71",
+    "proof_descriptor_root_wire": "52bfa241071dcd95e7e6d0e1d6b99b4073dfb2f2a45dd0ed9a3a6ef0891147a8",
+    "metadata_hash_wire": "020567405cc4f8753550596dbc9232f04dc3162c721a0a57b9051a25ed1297ef",
+    "binding_header_hash_wire": "a067af939b2edcdebead5decb6fd4e8f3b1ba5255582cc4d645885a3e85ae0a6",
+    "expected_proof_payload_lengths_hash_wire": "4107870e4534ee6b022bb88e12c1e96827da3a756522344b516f3938f6c09a23",
+    "carrier_chunk_layout_hash_wire": "9e062c795aed7c0bfbcd7929d5942681209de46d63b88f96b931c75cf243ead5",
+    "transport_header_hash_wire": "fb902ca9e3f5e3c21fbe131e6e6b937db0696ffbd5f5c0dbb4026dd3840e57f8",
+    "logical_bundle_id_wire": "a5ca967a8f98828abc2958ab6c6b5135cea09b3c700893abc644ddeab8144979",
+    "binding_data_length_bytes": 460,
+    "expected_proof_length_bytes": 65
+  },
+  "carrier_header": {
+    "magic_hex": "21cd447feb301b7dd8317c3d153d3d4f",
+    "version": 1,
+    "proof_system_id": 1,
+    "activation_id_wire": "77c8a3c60a85e6b0e69c0e6355827855a478e50c306e8528047d00a67d0595da",
+    "binding_header_hash_wire": "a067af939b2edcdebead5decb6fd4e8f3b1ba5255582cc4d645885a3e85ae0a6",
+    "transport_header_hash_wire": "fb902ca9e3f5e3c21fbe131e6e6b937db0696ffbd5f5c0dbb4026dd3840e57f8",
+    "encoded_hex": "1021cd447feb301b7dd8317c3d153d3d4f0100010077c8a3c60a85e6b0e69c0e6355827855a478e50c306e8528047d00a67d0595daa067af939b2edcdebead5decb6fd4e8f3b1ba5255582cc4d645885a3e85ae0a6fb902ca9e3f5e3c21fbe131e6e6b937db0696ffbd5f5c0dbb4026dd3840e57f8"
+  },
+  "shared_tx_hashes": {
+    "qsave_tx_view_hash_wire": "1b2299f36e52c1c8f5e847a9cb3ebfcdf21b47a397a2106e62010477c77272fb",
+    "hash_prevouts_wire": "44c76d5166f911f86776b11c2a7327385402b3853ef3d2f30494e7d00413ff3d",
+    "hash_amounts_wire": "fba05145e78520073542c0c79c2975adb03c2e18cb1e901d28519a71099beef7",
+    "hash_scriptpubkeys_wire": "ed6fb1e9463e1cb29008488cb596e7dd9687a9ec9197ea4a67523dbe54f885b6",
+    "hash_sequences_wire": "25e7e087f32648c06fe700c1299d593cb74914bb9c4aa3ecc08ef2379df59244",
+    "hash_non_qsave_outputs_wire": "a41f7f6314a14fd0e6adcb8f8f1ee75464f4024b349e19ffaccf627b5e4376c4",
+    "hash_qsave_carrier_headers_wire": "96f3bfb9d9241af87d238669249ab0af881ae93aa10360e6171c6ce4bfe7d0b3"
+  },
+  "expected": {
+    "qsave_message_wire": "742b49499bd025d8c1d074775e22cc8a54f7bce99e82228e14323d691f34bf63",
+    "qsave_message_display": "63bf341f693d32148e22829ee9bcf7548acc225e7774d0c1d825d09b49492b74",
+    "qsave_messages_root_wire": "4e56a4d577f6bcf57c1685f443421e3f3a275a1c5c7c1f3fe80d6bd514b795c1",
+    "proof_public_inputs_hash_wire": "af0d3c566114edbfa392bb8752c9691bcaf338e67454072f25a55fd8681739ad",
+    "proof_public_inputs_hash_status": "IMPLEMENTED: uses DirectStarkAuthorizationProofsRoot(empty vector) and DirectAuthorizationPublicInputsRoot(canonical QSAVEClaim subrange)."
+  }
+}
