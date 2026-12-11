@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <coins.h>
 #include <common/messages.h>
 #include <consensus/validation.h>
 #include <core_io.h>
@@ -9,6 +10,7 @@
 #include <node/types.h>
 #include <policy/policy.h>
 #include <policy/truc_policy.h>
+#include <psbt.h> // QSAVE: CheckQSAVECompletion (the completion gate)
 #include <rpc/rawtransaction_util.h>
 #include <rpc/util.h>
 #include <script/script.h>
@@ -138,11 +140,20 @@ static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const 
         std::string hex{EncodeHexTx(CTransaction(mtx))};
         CTransactionRef tx(MakeTransactionRef(std::move(mtx)));
         result.pushKV("txid", tx->GetHash().GetHex());
+        // QSAVE: the completion gate, before anything is stored, broadcast or
+        // handed out as a network transaction.
+        const auto gate{pwallet->CheckQSAVEBeforeCommit(*tx)};
         if (add_to_wallet && !psbt_opt_in) {
+            if (!gate) {
+                throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(gate).original);
+            }
             pwallet->CommitTransaction(tx, {}, /*orderForm=*/{});
-        } else {
+        } else if (gate) {
             result.pushKV("hex", hex);
         }
+        // Refused and not committed: the finalized PSBT (pushed above) and
+        // the txid are returned, which is what building the paired proof
+        // transaction needs; finalizepsbt extracts it given proof_tx.
     }
     result.pushKV("complete", complete);
 
@@ -187,6 +198,10 @@ UniValue SendMoney(CWallet& wallet, const CCoinControl &coin_control, std::vecto
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, util::ErrorString(res).original);
     }
     const CTransactionRef& tx = res->tx;
+    // QSAVE: the completion gate, before anything is stored or broadcast.
+    if (const auto gate{wallet.CheckQSAVEBeforeCommit(*tx)}; !gate) {
+        throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(gate).original);
+    }
     wallet.CommitTransaction(tx, std::move(map_value), /*orderForm=*/{});
     if (verbose) {
         UniValue entry(UniValue::VOBJ);
@@ -844,7 +859,13 @@ RPCMethod signrawtransactionwithwallet()
         "signrawtransactionwithwallet",
         "Sign inputs for raw transaction (serialized, hex-encoded).\n"
                 "The second optional argument (may be null) is an array of previous transaction outputs that\n"
-                "this transaction depends on but may not yet be in the block chain." +
+                "this transaction depends on but may not yet be in the block chain.\n"
+                "QSAVE: this call makes the ordinary signatures and is left open under the QSAVE rules. It\n"
+                "applies no completion gate, because wallets outside this node use it to sign a transaction\n"
+                "whose second factor they attach themselves. A signed result is therefore no statement that\n"
+                "the node accepts the spend: from the mandatory height the node accepts it with its second\n"
+                "factor in the paired proof transaction, or as a transfer to recovery. sendrawtransaction,\n"
+                "testmempoolaccept and submitpackage apply the rule." +
         HELP_REQUIRING_PASSPHRASE,
                 {
                     {"hexstring", RPCArg::Type::STR, RPCArg::Optional::NO, "The transaction hex string"},
@@ -1244,7 +1265,7 @@ RPCMethod send()
                 {
                     {RPCResult::Type::BOOL, "complete", "If the transaction has a complete set of signatures"},
                     {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "The transaction id for the send. Only 1 transaction is created regardless of the number of addresses."},
-                    {RPCResult::Type::STR_HEX, "hex", /*optional=*/true, "If add_to_wallet is false, the hex-encoded raw transaction with signature(s)"},
+                    {RPCResult::Type::STR_HEX, "hex", /*optional=*/true, "If add_to_wallet is false, the hex-encoded raw transaction with signature(s). QSAVE: left out when the rule in force refuses the transaction on its own (see finalizepsbt)"},
                     {RPCResult::Type::STR, "psbt", /*optional=*/true, "If more signatures are needed, or if add_to_wallet is false, the base64-encoded (partially) signed transaction"}
                 }
         },
@@ -1358,7 +1379,7 @@ RPCMethod sendall()
                 {
                     {RPCResult::Type::BOOL, "complete", "If the transaction has a complete set of signatures"},
                     {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "The transaction id for the send. Only 1 transaction is created regardless of the number of addresses."},
-                    {RPCResult::Type::STR_HEX, "hex", /*optional=*/true, "If add_to_wallet is false, the hex-encoded raw transaction with signature(s)"},
+                    {RPCResult::Type::STR_HEX, "hex", /*optional=*/true, "If add_to_wallet is false, the hex-encoded raw transaction with signature(s). QSAVE: left out when the rule in force refuses the transaction on its own (see finalizepsbt)"},
                     {RPCResult::Type::STR, "psbt", /*optional=*/true, "If more signatures are needed, or if add_to_wallet is false, the base64-encoded (partially) signed transaction"}
                 }
         },
@@ -1608,6 +1629,9 @@ RPCMethod walletprocesspsbt()
             "       \"SINGLE|ANYONECANPAY\""},
                     {"bip32derivs", RPCArg::Type::BOOL, RPCArg::Default{true}, "Include BIP 32 derivation paths for public keys if we know them"},
                     {"finalize", RPCArg::Type::BOOL, RPCArg::Default{true}, "Also finalize inputs if possible"},
+                    {"proof_tx", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "QSAVE: the paired proof transaction of this spend (hex), the one that carries its second factor.\n"
+            "       Only read once the mandatory stage applies to the next block. It is checked for shape and for\n"
+            "       spending this transaction's carrier output; the factor in it is not verified here."},
                 },
                 RPCResult{
                     RPCResult::Type::OBJ, "", "",
@@ -1651,6 +1675,47 @@ RPCMethod walletprocesspsbt()
     const auto err{wallet.FillPSBT(psbtx, {.sign = sign, .sighash_type = nHashType, .finalize = finalize, .bip32_derivs = bip32derivs}, complete)};
     if (err) {
         throw JSONRPCPSBTError(*err);
+    }
+
+    // QSAVE: the completion gate, the same one finalizepsbt applies
+    // (psbt.h CheckQSAVECompletion). Once the mandatory stage applies to the
+    // next block, a wallet PSBT is reported complete and its transaction handed
+    // out only if the rule in force accepts the transaction on its own (no
+    // input in scope, or a valid entry to protective recovery) or the caller
+    // gives its paired proof transaction. The stage is asked of the node's one
+    // stage gate (the wallet has no ChainstateManager); with no profile loaded,
+    // or with no chain, the gate does nothing.
+    if (complete) {
+        bool qsave_mandatory_active = false;
+        const std::optional<QSAVE::QSAVEProductionProfile> profile = wallet.GetActiveQSAVEProfile();
+        if (profile.has_value() && profile->loaded) {
+            qsave_mandatory_active = wallet.HaveChain() &&
+                wallet.chain().qsaveMandatoryActiveForNextBlock().value_or(false);
+        }
+        if (qsave_mandatory_active) {
+            PartiallySignedTransaction final_psbt{psbtx};
+            CMutableTransaction mtx;
+            CHECK_NONFATAL(FinalizeAndExtractPSBT(final_psbt, mtx));
+            std::optional<CTransaction> proof_tx;
+            if (!request.params[5].isNull()) {
+                CMutableTransaction proof_mtx;
+                if (!DecodeHexTx(proof_mtx, request.params[5].get_str())) {
+                    throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "proof_tx decode failed");
+                }
+                proof_tx.emplace(proof_mtx);
+            }
+            const int next_height = wallet.chain().getHeight().value_or(-1) + 1;
+            std::map<COutPoint, Coin> coins = QSAVECoinsFromPSBT(psbtx, next_height);
+            std::map<COutPoint, Coin> known;
+            for (const CTxIn& txin : mtx.vin) known[txin.prevout];
+            wallet.chain().findCoins(known);
+            for (auto& [outpoint, coin] : known) {
+                if (!coin.IsSpent()) coins[outpoint] = std::move(coin);
+            }
+            const QSAVECompletionCheck check =
+                CheckQSAVECompletion(CTransaction{mtx}, coins, *profile, next_height, proof_tx ? &*proof_tx : nullptr);
+            if (!check.allowed) throw JSONRPCError(RPC_WALLET_ERROR, check.reason);
+        }
     }
 
     UniValue result(UniValue::VOBJ);

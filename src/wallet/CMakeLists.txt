@@ -16,11 +16,16 @@ add_library(bitcoin_wallet STATIC EXCLUDE_FROM_ALL
   interfaces.cpp
   load.cpp
   migrate.cpp
+  # QSAVE: non-consensus wallet code; bitcoin_wallet only
+  qsave/enumerate.cpp
+  qsave/qd5_profile_s.cpp   # QSAVE registered route (QD5 Profile S): key derivation, signing, registration record
+  qsave/qd5_multisig.cpp    # QSAVE multisignature second factor and pool-holder keys (wallet side; PROPOSED)
   receive.cpp
   rpc/addresses.cpp
   rpc/backup.cpp
   rpc/coins.cpp
   rpc/encrypt.cpp
+  rpc/qsave.cpp
   rpc/signmessage.cpp
   rpc/spend.cpp
   rpc/transactions.cpp

@@ -931,6 +931,10 @@ RPCMethod listlabels();
 RPCMethod walletdisplayaddress();
 #endif // ENABLE_EXTERNAL_SIGNER
 
+// qsave
+RPCMethod getqsavewalletinfo();
+RPCMethod listqsavevulnerable();
+
 // backup
 RPCMethod importprunedfunds();
 RPCMethod removeprunedfunds();
@@ -1041,6 +1045,8 @@ std::span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &walletpassphrase},
         {"wallet", &walletpassphrasechange},
         {"wallet", &walletprocesspsbt},
+        {"wallet", &getqsavewalletinfo},
+        {"wallet", &listqsavevulnerable},
     };
     return commands;
 }

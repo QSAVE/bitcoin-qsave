@@ -370,6 +370,11 @@ Result CommitTransaction(CWallet& wallet, const Txid& txid, CMutableTransaction&
 
     // commit/broadcast the tx
     CTransactionRef tx = MakeTransactionRef(std::move(mtx));
+    // QSAVE: the completion gate, before anything is stored or broadcast.
+    if (const auto gate{wallet.CheckQSAVEBeforeCommit(*tx)}; !gate) {
+        errors.emplace_back(util::ErrorString(gate));
+        return Result::WALLET_ERROR;
+    }
     mapValue_t mapValue = oldWtx.mapValue;
     mapValue["replaces_txid"] = oldWtx.GetHash().ToString();
 

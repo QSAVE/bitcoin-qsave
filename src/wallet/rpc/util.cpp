@@ -4,6 +4,8 @@
 
 #include <wallet/rpc/util.h>
 
+#include <tinyformat.h>
+
 #include <common/url.h>
 #include <rpc/util.h>
 #include <util/any.h>

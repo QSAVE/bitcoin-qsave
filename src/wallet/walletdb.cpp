@@ -50,6 +50,10 @@ const std::string OLD_KEY{"wkey"};
 const std::string ORDERPOSNEXT{"orderposnext"};
 const std::string POOL{"pool"};
 const std::string PURPOSE{"purpose"};
+const std::string QSAVE_CRYPTED_SECRET{"qsavecryptedsecret"};
+const std::string QSAVE_PUBLIC{"qsavepub"};
+const std::string QSAVE_SECRET{"qsavesecret"};
+const std::string QSAVE_SECRET_META{"qsavesecretmeta"};
 const std::string SETTINGS{"settings"};
 const std::string TX{"tx"};
 const std::string VERSION{"version"};
@@ -1084,6 +1088,28 @@ static DBErrors LoadActiveSPKMs(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIV
     return result;
 }
 
+//! QSAVE: an earlier version of this wallet stored STK1 commitment records
+//! ("qsavepub") and their secrets ("qsavesecret", "qsavecryptedsecret",
+//! "qsavesecretmeta"). This version does not use them. They are counted, not
+//! parsed, and left in the database untouched; an output paid to one of those
+//! commitment scripts is not recognised as this wallet's.
+static void CountUnusedQSAVERecords(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+{
+    AssertLockHeld(pwallet->cs_wallet);
+    int total{0};
+    for (const std::string& type : {DBKeys::QSAVE_PUBLIC, DBKeys::QSAVE_SECRET, DBKeys::QSAVE_CRYPTED_SECRET, DBKeys::QSAVE_SECRET_META}) {
+        const LoadResult res = LoadRecords(pwallet, batch, type,
+            [] (CWallet*, DataStream&, DataStream&, std::string&) { return DBErrors::LOAD_OK; });
+        if (res.m_result != DBErrors::LOAD_OK) return; // cursor failure, already logged; these records are not needed
+        total += res.m_records;
+    }
+    if (total > 0) {
+        pwallet->WalletLogPrintf("QSAVE: this wallet file holds %d records of the removed STK1 wallet. "
+                                 "This version does not use them and leaves them in the file. "
+                                 "Outputs paid to the STK1 commitment scripts are not recognised as this wallet's.\n", total);
+    }
+}
+
 static DBErrors LoadDecryptionKeys(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
 {
     AssertLockHeld(pwallet->cs_wallet);
@@ -1141,6 +1167,9 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
 
         // Load decryption keys
         result = std::max(LoadDecryptionKeys(pwallet, *m_batch), result);
+
+        // QSAVE: count the records of the removed STK1 wallet; they are not loaded
+        CountUnusedQSAVERecords(pwallet, *m_batch);
 
         // Load tx records
         result = std::max(LoadTxRecords(pwallet, *m_batch, any_unordered), result);

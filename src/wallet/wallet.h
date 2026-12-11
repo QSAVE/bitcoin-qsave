@@ -9,6 +9,7 @@
 #include <addresstype.h>
 #include <btcsignals.h>
 #include <consensus/amount.h>
+#include <consensus/qsave/profile.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
 #include <kernel/cs_main.h>
@@ -35,6 +36,7 @@
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/transaction.h>
 #include <wallet/types.h>
+#include <wallet/walletdb.h>
 #include <wallet/walletutil.h>
 
 #include <atomic>
@@ -792,6 +794,25 @@ public:
     /** should probably be renamed to IsRelevantToMe */
     bool IsFromMe(const CTransaction& tx) const;
     CAmount GetDebit(const CTransaction& tx) const;
+
+    //! QSAVE: the QSAVE profile loaded for this wallet's chain, or std::nullopt
+    //! when none is. Equivalent to QSAVE::LoadQSAVEProfile(Params()). Does NOT
+    //! require cs_wallet (it reads the process-wide chain profile, not wallet
+    //! state).
+    std::optional<QSAVE::QSAVEProductionProfile> GetActiveQSAVEProfile() const;
+
+    //! QSAVE: the completion gate (psbt.h CheckQSAVECompletion) for a
+    //! transaction the wallet made and is about to commit. Every wallet send
+    //! path calls it BEFORE CommitTransaction, which stores the transaction,
+    //! marks its coins spent and broadcasts it, and returns nothing. Once the
+    //! mandatory stage applies to the next block, a transaction the rule in
+    //! force refuses on its own (the wallet send path makes no proof
+    //! transaction) is an error here, with the gate's message, and nothing is
+    //! committed. With no profile loaded, no chain, or before the mandatory
+    //! stage, it does nothing. The spent outputs are the wallet's own
+    //! transactions' outputs, replaced by the node's coin wherever the node
+    //! has it (interfaces::Chain::findCoins).
+    util::Result<void> CheckQSAVEBeforeCommit(const CTransaction& tx) const;
 
     DBErrors PopulateWalletFromDB(bilingual_str& error, std::vector<bilingual_str>& warnings);
 

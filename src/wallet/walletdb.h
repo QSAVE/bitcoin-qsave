@@ -7,11 +7,13 @@
 #define BITCOIN_WALLET_WALLETDB_H
 
 #include <key.h>
+#include <primitives/transaction.h>
 #include <primitives/transaction_identifier.h>
 #include <script/sign.h>
 #include <wallet/db.h>
 #include <wallet/walletutil.h>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_set>
@@ -77,6 +79,13 @@ extern const std::string OLD_KEY;
 extern const std::string ORDERPOSNEXT;
 extern const std::string POOL;
 extern const std::string PURPOSE;
+// QSAVE: record types written by an earlier version of this wallet (the STK1
+// commitment records and their secrets). This version neither reads their
+// contents nor writes them; LoadWallet counts them and leaves them in place.
+extern const std::string QSAVE_CRYPTED_SECRET;
+extern const std::string QSAVE_PUBLIC;
+extern const std::string QSAVE_SECRET;
+extern const std::string QSAVE_SECRET_META;
 extern const std::string SETTINGS;
 extern const std::string TX;
 extern const std::string VERSION;
@@ -258,6 +267,7 @@ public:
 
     bool WriteLockedUTXO(const COutPoint& output);
     bool EraseLockedUTXO(const COutPoint& output);
+
 
     bool WriteAddressPreviouslySpent(const CTxDestination& dest, bool previously_spent);
     bool WriteAddressReceiveRequest(const CTxDestination& dest, const std::string& id, const std::string& receive_request);

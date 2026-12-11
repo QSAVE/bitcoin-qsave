@@ -20,6 +20,7 @@
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
 #include <external_signer.h>
+#include <hash.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
 #include <interfaces/wallet.h>
@@ -75,6 +76,7 @@
 #include <algorithm>
 #include <cassert>
 #include <condition_variable>
+#include <cstring>
 #include <exception>
 #include <optional>
 #include <stdexcept>
@@ -3411,6 +3413,41 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
     }
     NotifyStatusChanged(this);
     return true;
+}
+
+std::optional<QSAVE::QSAVEProductionProfile> CWallet::GetActiveQSAVEProfile() const
+{
+    // Reads the process-wide chain profile, not wallet state, so it deliberately
+    // does NOT require cs_wallet.
+    return QSAVE::LoadQSAVEProfile(Params());
+}
+
+util::Result<void> CWallet::CheckQSAVEBeforeCommit(const CTransaction& tx) const
+{
+    const std::optional<QSAVE::QSAVEProductionProfile> profile = GetActiveQSAVEProfile();
+    if (!profile.has_value() || !profile->loaded) return {};
+    if (!HaveChain() || !chain().qsaveMandatoryActiveForNextBlock().value_or(false)) return {};
+
+    const int next_height = chain().getHeight().value_or(-1) + 1;
+    std::map<COutPoint, Coin> coins;
+    std::map<COutPoint, Coin> known;
+    {
+        LOCK(cs_wallet);
+        for (const CTxIn& txin : tx.vin) {
+            known[txin.prevout];
+            const CWalletTx* prev = GetWalletTx(txin.prevout.hash);
+            if (prev != nullptr && txin.prevout.n < prev->tx->vout.size()) {
+                coins[txin.prevout] = Coin{prev->tx->vout[txin.prevout.n], next_height, /*fCoinBaseIn=*/false};
+            }
+        }
+    }
+    chain().findCoins(known);
+    for (auto& [outpoint, coin] : known) {
+        if (!coin.IsSpent()) coins[outpoint] = std::move(coin);
+    }
+    const QSAVECompletionCheck check = CheckQSAVECompletion(tx, coins, *profile, next_height, /*proof_tx=*/nullptr);
+    if (!check.allowed) return util::Error{Untranslated(check.reason)};
+    return {};
 }
 
 std::set<ScriptPubKeyMan*> CWallet::GetActiveScriptPubKeyMans() const
