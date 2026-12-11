@@ -16,6 +16,11 @@ target_sources(test_bitcoin
     init_tests.cpp
     ismine_tests.cpp
     psbt_wallet_tests.cpp
+    qsave_qd5_profile_s_tests.cpp
+    qsave_registered_families_tests.cpp
+    qsave_integration_release_tests.cpp
+    qsave_registered_spend_tests.cpp
+    qsave_multisig_factor_tests.cpp
     scriptpubkeyman_tests.cpp
     spend_tests.cpp
     wallet_crypto_tests.cpp

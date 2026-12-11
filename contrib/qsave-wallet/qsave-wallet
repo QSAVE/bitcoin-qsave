@@ -1,0 +1,1809 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 QKey Co.
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""qsave-wallet: a command-line TEST wallet for the QSAVE soft fork.
+
+TEST CODE ONLY. The seed is stored unencrypted. Test networks only.
+
+A front end over what the tree already has:
+
+  - the first factor (the ordinary signature) and the transaction encodings
+    come from test/functional/test_framework (qsave_factor.py), from
+    contrib/qsave-devnet/qsave_testtx.py (the redirection to recovery) and
+    from test/functional/feature_qsave_recovery_release.py (the release);
+  - the second factor (the SLH-DSA registration and signature, the seed
+    proof) comes from build/bin/qsave-wallet-tool, which is the tree's own
+    C++ signer and prover with the seed read from a file;
+  - everything about the profile comes from the node's RPCs: getqsaveinfo,
+    getqsaveregistry (the registry's entry, its parameter set and the
+    height at which advance registration ends),
+    getqsaverecoveryentry (a recovery output rebuilt from the chain) and
+    estimateqsavepair (the size a fee is charged on).
+
+What this wallet refuses:
+
+  - a node whose chain is "main", and any chain it does not know;
+  - a destination address with a mainnet prefix (bc1, 1, 3), before any
+    connection is made;
+  - an RPC endpoint that is not on the loopback interface;
+  - a mnemonic or an RPC password on the command line;
+  - to pay for a registration from an address whose public key is not
+    public, unless the coin or the address is named.
+
+See README.md in this directory for the commands, what is stored where and
+what is not built.
+"""
+
+import argparse
+import decimal
+import hashlib
+import hmac
+import http.client
+import importlib.util
+import json
+import math
+import os
+import secrets
+import stat
+import subprocess
+import sys
+import time
+import unicodedata
+import urllib.parse
+
+_HERE = os.path.dirname(os.path.realpath(__file__))
+_REPO = os.path.abspath(os.path.join(_HERE, "..", ".."))
+sys.path.insert(0, os.path.join(_REPO, "test", "functional"))
+
+from test_framework.address import address_to_scriptpubkey, byte_to_base58  # noqa: E402
+from test_framework.authproxy import AuthServiceProxy, JSONRPCException  # noqa: E402
+from test_framework.key import ECKey  # noqa: E402
+from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut, tx_from_hex  # noqa: E402
+from test_framework.qsave_factor import (  # noqa: E402
+    FAMILY,
+    PURPOSE,
+    REGISTERED_LANE,
+    SEED_LANE,
+    attach_factors,
+    encode_factor,
+    factor_messages,
+    family_script,
+    hash160,
+    proof_tx_for,
+    sign_first_factor,
+    sign_first_factor_each,
+)
+from test_framework.qsave_registered import record_output  # noqa: E402
+from test_framework.script import CScript, OP_0  # noqa: E402
+from test_framework.segwit_addr import encode_segwit_address  # noqa: E402
+from feature_qsave_recovery_release import (  # noqa: E402
+    encode_release_record,
+    release_message,
+    release_record_binding,
+    release_tx_digest,
+)
+
+HARDENED = 0x80000000
+COIN = 100_000_000
+DUST = 546
+
+# The wallet's name for each address type, and the test helpers' name for it.
+KINDS = {"p2wpkh": "p2wpkh", "p2pkh": "p2pkh", "p2sh-p2wpkh": "p2sh", "p2tr": "p2tr"}
+KIND_NAME = {v: k for k, v in KINDS.items()}
+
+# getblockchaininfo "chain" -> (QD4 network id, bech32 prefix). The QD4
+# record format: 0 mainnet, 1 testnet, 2 signet, 3 regtest. There is no entry for
+# "main" and there must never be one.
+CHAINS = {"regtest": (3, "bcrt"), "signet": (2, "tb"), "test": (1, "tb"), "testnet4": (1, "tb")}
+
+# What this wallet registers: a single QD4 record (format 0x41) with the
+# BIP322 source proof (source profile 1). The authority profile byte, the
+# SLH-DSA parameter set and the authorization context come from the node's
+# registry (getqsaveregistry), not from this file.
+RECORD_FORMAT_SINGLE = 0x41
+
+# The mover tag: who moved a coin to recovery. The
+# entry record's nonce, which consensus leaves to the mover, is
+#   SHA256("QSAVE/v1/mover" || profile byte || public key || 32 random bytes)
+# for the mover's SLH-DSA-SHA2-128s public key. The mover later signs a claim
+# with that key. Nothing here is a consensus rule.
+MOVER_TAG_PREFIX = b"QSAVE/v1/mover"
+MOVER_PROFILE_BYTE = 0x03
+MOVER_PARAMETER_SET = 20            # SLH-DSA-SHA2-128s
+MOVER_PUBLIC_KEY_BYTES = 32
+MOVER_CLAIM_FACTOR_ID = b"QSAVE/v1/mover-claim"
+MOVER_CLAIM_VERSION = 1
+# The wallet's own mover key: the Profile S key of a locator no coin of this
+# wallet uses (account 65535), so it is no address's registered key.
+MOVER_KEY_ACCOUNT = 65535
+
+
+def mover_tag(public_key, random32):
+    return hashlib.sha256(MOVER_TAG_PREFIX + bytes([MOVER_PROFILE_BYTE]) + public_key + random32).digest()
+
+
+def mover_claim_message(network_id, txid_hex, vout, payee):
+    """What a claim signs: the network, the recovery output and the payee."""
+    tag = hashlib.sha256(MOVER_CLAIM_FACTOR_ID).digest()
+    return hashlib.sha256(tag + tag + network_id + bytes.fromhex(txid_hex)[::-1] + vout.to_bytes(4, "little") + payee).digest()
+
+
+def hex_of_length(text, n, what):
+    try:
+        raw = bytes.fromhex(text)
+    except (ValueError, TypeError):
+        raw = b""
+    if len(raw) != n:
+        raise WalletError(f"{what} is {n} bytes of hex")
+    return raw
+SOURCE_PROFILE_BIP322 = 1
+
+# PrevoutScriptType (src/consensus/qsave/bundle.h) and ExecutedPathKind
+# (src/consensus/qsave/recovery/source.h) of a key spend of each type.
+BASE_TYPE = {"p2pkh": 1, "p2wpkh": 3, "p2tr": 5, "p2sh": 11}
+PATH_MARKER, PATH_EXTRACTED = 0, 1
+RECORD_RELEASE, RECORD_RELEASE_ARTIFACT = 2, 8
+
+# The fee is fixed before the factor is made: the factor binds the txid. It is
+# a fee rate (--fee-rate, or the node's relay minimum) times a size counted
+# before the factor exists: the node's estimateqsavepair for a spend, the
+# wallet's own count for a release and for a transaction with no factor.
+# The serialized size of a P2WPKH output, which estimateqsavepair counts for
+# every output.
+P2WPKH_OUTPUT_BYTES = 31
+
+DEFAULT_GAP = 5
+# Unused change addresses `register` registers for later registered spends.
+DEFAULT_CHANGE_ADDRESSES = 3
+
+
+class WalletError(Exception):
+    """A refusal or a failed precondition. The message is for the user."""
+
+
+def th(tag, data):
+    t = hashlib.sha256(tag.encode()).digest()
+    return hashlib.sha256(t + t + data).digest()
+
+
+def load_testtx():
+    path = os.path.join(_REPO, "contrib", "qsave-devnet", "qsave_testtx.py")
+    spec = importlib.util.spec_from_file_location("qsave_testtx", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# --------------------------------------------------------------------------
+# Refusals that need no node
+# --------------------------------------------------------------------------
+
+def refuse_mainnet_address(address):
+    """A mainnet address is refused by its prefix, before anything else."""
+    a = address.strip()
+    if a.lower().startswith("bc1") or a[:1] in ("1", "3"):
+        raise WalletError("refusing a mainnet address: this is a test wallet for test networks only")
+
+
+def require_loopback(url):
+    host = urllib.parse.urlparse(url).hostname
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise WalletError("refusing an RPC endpoint that is not on the loopback interface")
+
+
+# --------------------------------------------------------------------------
+# BIP39 (standard library only)
+# --------------------------------------------------------------------------
+
+def wordlist():
+    path = os.path.join(_HERE, "bip39-english.txt")
+    with open(path, "rb") as f:
+        data = f.read()
+    if hashlib.sha256(data).hexdigest() != "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda":
+        raise WalletError("bip39-english.txt is not the BIP39 English word list")
+    return data.decode().split()
+
+
+def mnemonic_from_entropy(entropy):
+    words = wordlist()
+    bits = len(entropy) * 8
+    check = bits // 32
+    value = (int.from_bytes(entropy, "big") << check) | (hashlib.sha256(entropy).digest()[0] >> (8 - check))
+    count = (bits + check) // 11
+    return " ".join(words[(value >> (11 * (count - 1 - i))) & 0x7FF] for i in range(count))
+
+
+def check_mnemonic(mnemonic):
+    """Return the mnemonic normalised, or refuse it (word count, words, checksum)."""
+    words = wordlist()
+    parts = unicodedata.normalize("NFKD", mnemonic).split()
+    if len(parts) not in (12, 15, 18, 21, 24):
+        raise WalletError("a BIP39 mnemonic has 12, 15, 18, 21 or 24 words")
+    value = 0
+    for w in parts:
+        if w not in words:
+            raise WalletError("the mnemonic holds a word that is not in the BIP39 English word list")
+        value = (value << 11) | words.index(w)
+    check = len(parts) // 3
+    entropy = (value >> check).to_bytes((len(parts) * 11 - check) // 8, "big")
+    if hashlib.sha256(entropy).digest()[0] >> (8 - check) != value & ((1 << check) - 1):
+        raise WalletError("the mnemonic's checksum is wrong")
+    return " ".join(parts)
+
+
+def seed_from_mnemonic(mnemonic):
+    """BIP39, empty passphrase."""
+    return hashlib.pbkdf2_hmac("sha512", mnemonic.encode(), b"mnemonic", 2048)
+
+
+def read_mnemonic(path):
+    """An imported mnemonic comes from a file, or from standard input ("-").
+    It is never an argument: an argument shows in the process list and in the
+    shell's history."""
+    if path == "-":
+        return sys.stdin.read()
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        raise WalletError("cannot read the mnemonic file") from None
+    with os.fdopen(fd) as f:
+        if stat.S_IMODE(os.fstat(f.fileno()).st_mode) & 0o077:
+            raise WalletError("the mnemonic file is readable by group or others: refusing (chmod 600)")
+        return f.read()
+
+
+def recovery_entry_allowed(info):
+    """Whether a coin may go to recovery now: (True, None) or (False, why).
+
+    A recovery output is safe once a spend of it must carry a release record.
+    The node enforces that for the next block from the mandatory height, and
+    from the optional height when the profile enforces the optional stage by
+    consensus. A profile that enforces the optional
+    stage by relay only does not: a block could take the output."""
+    if info.get("mandatory_active"):
+        return True, None
+    relay_only = "relay" in (info.get("optional_stage_mode"), info.get("deployment_profile", {}).get("optional_stage_mode"))
+    if info.get("optional_spend_active") and not relay_only:
+        return True, None
+    status = info.get("activation", {}).get("status", "?")
+    if info.get("optional_spend_active"):
+        return False, ("this profile enforces the optional stage by relay only: until the mandatory height "
+                       f"{info.get('mandatory_height')} a block may spend a recovery output with no release record "
+                       f"(activation status: {status}); nothing is sent")
+    return False, ("the node does not enforce the release rule for the next block (before the optional height; "
+                   f"activation status: {status}): a recovery output made now could be spent by anyone; nothing is sent")
+
+
+def release_destination(dest_spk, witness_script, recovery_script):
+    """The destination disclosure of a release, or a refusal, before any factor
+    is made (src/consensus/qsave/recovery/release.cpp, the destination-shape
+    rule). A P2WSH destination comes with its witness script; no other does."""
+    p2wsh = len(dest_spk) == 34 and dest_spk[:2] == bytes([0x00, 0x20])
+    if p2wsh:
+        if not witness_script:
+            raise WalletError("a P2WSH destination needs its witness script (--dest-witness-script HEX): "
+                              "the release rule refuses a P2WSH that does not disclose it; nothing is sent")
+        if hashlib.sha256(witness_script).digest() != dest_spk[2:]:
+            raise WalletError("--dest-witness-script does not hash to that P2WSH address; nothing is sent")
+        if witness_script == recovery_script:
+            raise WalletError("that destination is the recovery output itself; nothing is sent")
+        return witness_script
+    if witness_script:
+        raise WalletError("--dest-witness-script is for a P2WSH destination only; nothing is sent")
+    p2pkh = len(dest_spk) == 25 and dest_spk[:3] == bytes([0x76, 0xA9, 0x14])
+    p2sh = len(dest_spk) == 23 and dest_spk[:2] == bytes([0xA9, 0x14])
+    p2wpkh = len(dest_spk) == 22 and dest_spk[:2] == bytes([0x00, 0x14])
+    p2tr = len(dest_spk) == 34 and dest_spk[:2] == bytes([0x51, 0x20])
+    if not (p2pkh or p2sh or p2wpkh or p2tr):
+        raise WalletError("the release rule admits a P2PKH, P2SH, P2WPKH, P2TR or P2WSH destination; nothing is sent")
+    return b""
+
+
+def vsize(weight):
+    return (weight + 3) // 4
+
+
+def fee_at(rate, vbytes):
+    return int(math.ceil(decimal.Decimal(vbytes) * rate))
+
+
+# --------------------------------------------------------------------------
+# The wallet directory
+# --------------------------------------------------------------------------
+
+class Store:
+    """mnemonic.txt, seed.hex and state.json in one directory, each 0600."""
+
+    def __init__(self, path):
+        self.dir = path
+        self.mnemonic_path = os.path.join(path, "mnemonic.txt")
+        self.seed_path = os.path.join(path, "seed.hex")
+        self.state_path = os.path.join(path, "state.json")
+        self.state = None
+
+    @staticmethod
+    def _write_private(path, text):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o600)
+
+    def create(self, mnemonic):
+        if os.path.exists(self.seed_path) or os.path.exists(self.mnemonic_path):
+            raise WalletError("a wallet already exists in that directory; this command never overwrites a seed")
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        os.chmod(self.dir, 0o700)
+        self._write_private(self.mnemonic_path, mnemonic + "\n")
+        self._write_private(self.seed_path, seed_from_mnemonic(mnemonic).hex() + "\n")
+        self.state = {"version": 2, "next_index": {}, "next_change": {}, "scripts": {}, "registrations": {},
+                      "statements": {}, "recovery": {}, "exposed": [], "change_pool": []}
+        self.save()
+
+    def load(self):
+        if not os.path.exists(self.seed_path):
+            raise WalletError("no wallet in that directory: run init first")
+        for p in (self.seed_path, self.mnemonic_path):
+            if os.path.exists(p) and stat.S_IMODE(os.stat(p).st_mode) & 0o077:
+                raise WalletError("a seed file is readable by group or others: refusing (chmod 600)")
+        with open(self.state_path) as f:
+            self.state = json.load(f)
+        self.state.setdefault("exposed", [])
+        self.state.setdefault("change_pool", [])
+        return self
+
+    def save(self):
+        """Written whole to a second file, flushed to disk, then renamed over
+        state.json: a crash leaves the old state or the new one."""
+        tmp = self.state_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(self.state, indent=1, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.state_path)
+
+    def seed(self):
+        with open(self.seed_path) as f:
+            seed = bytes.fromhex(f.read().strip())
+        if len(seed) != 64:
+            raise WalletError("seed.hex does not hold a 64-byte BIP39 seed")
+        return seed
+
+
+# --------------------------------------------------------------------------
+# The wallet
+# --------------------------------------------------------------------------
+
+class Wallet:
+    def __init__(self, store, rpc, tool_path, gap):
+        self.store = store
+        self.state = store.state
+        self.rpc = rpc
+        self.tool_path = tool_path
+        self.gap = gap
+        self.testtx = load_testtx()
+        self._seed = None
+        chain = rpc.getblockchaininfo()["chain"]
+        if chain not in CHAINS:
+            raise WalletError(f"refusing to run against chain '{chain}': this is a test wallet for regtest, signet and testnet only")
+        self.chain = chain
+        self.network_id, self.hrp = CHAINS[chain]
+        bound = self.state.setdefault("chain", chain)
+        if bound != chain:
+            raise WalletError(f"this wallet directory was first used on chain '{bound}'; the node is on '{chain}'")
+        self._info = None
+        self._registry = None
+        self._estimates = {}
+        self.notes = []
+
+    # ---- node state ------------------------------------------------------
+
+    def info(self):
+        if self._info is None:
+            self._info = self.rpc.getqsaveinfo()
+        return self._info
+
+    def lanes(self):
+        return [p["proof_system_id"] for p in self.info().get("proof_systems", [])]
+
+    def require_profile(self):
+        info = self.info()
+        if not info.get("enabled"):
+            raise WalletError("the node has no QSAVE profile loaded: " + info.get("disabled_reason", "no reason given"))
+        return info
+
+    def require_pair_carrier(self):
+        if self.require_profile().get("carrier_kind") != "paired_proof_tx":
+            raise WalletError("the node's profile does not use the paired proof transaction; this wallet builds no other carrier")
+
+    def registry(self):
+        """getqsaveregistry: the registry in force, in full."""
+        if self._registry is None:
+            self._registry = self.rpc.getqsaveregistry()
+        return self._registry
+
+    def registry_entry(self):
+        """The registry entry this wallet registers under, or a refusal that
+        says what the registry admits."""
+        reg = self.registry()
+        if not reg.get("registry_in_force") or REGISTERED_LANE not in self.lanes():
+            raise WalletError("the node has no registered-route registry in force")
+        if reg["network_id"] != self.network_id:
+            raise WalletError(f"the registry is for QD4 network id {reg['network_id']}; this chain is {self.network_id}")
+        for e in reg["entries"]:
+            if (e["kind"] == "signature_authority" and e["verifier"] == "slh_dsa_pure"
+                    and RECORD_FORMAT_SINGLE in e["record_formats"] and SOURCE_PROFILE_BIP322 in e["source_profiles"]):
+                return e
+        admitted = "; ".join(f"profile {e['authority_profile']}: {e['parameter_set_name']}, formats {e['record_formats']}, "
+                             f"source profiles {e['source_profiles']}" for e in reg["entries"])
+        raise WalletError("the registry admits no record this wallet makes (an SLH-DSA key, a single record of format 65, "
+                          f"source profile 1). It admits: {admitted}")
+
+    def registration_open(self):
+        """(whether a record mined in the next block is in time, that is, advance registration has not ended;
+        the height at which advance registration ends)."""
+        reg = self.registry()
+        if not reg.get("registry_in_force"):
+            return False, None
+        height = self.rpc.getblockcount() + 1
+        cutoff = reg["cutoff_height"]
+        return (height < cutoff or (height == cutoff and reg["cutoff_inclusive"])), cutoff
+
+    def fee_rate(self, args):
+        """sat/vB: --fee-rate, or the node's minimum for relay and for its mempool."""
+        if getattr(args, "fee_rate", None) is not None:
+            if args.fee_rate <= 0:
+                raise WalletError("--fee-rate is a positive number of satoshis per virtual byte")
+            return args.fee_rate
+        pool = self.rpc.getmempoolinfo()
+        return max(pool["minrelaytxfee"], pool["mempoolminfee"]) * COIN / 1000
+
+    def pair_estimate(self, route, kind, n_outputs, rate):
+        """estimateqsavepair for one input of `kind`: an upper bound on the
+        spend with its proof transaction."""
+        key = (route, kind, n_outputs, rate)
+        if key not in self._estimates:
+            args = ["registered" if route == "registered" else "seed", KIND_NAME[kind], 1, n_outputs, float(rate)]
+            if route == "registered":
+                args.append(self.registry_entry()["authority_profile"])
+            self._estimates[key] = self.rpc.estimateqsavepair(*args)
+        return self._estimates[key]
+
+    def pair_fee(self, route, kind, outputs, rate):
+        """(fee, facts) of a spend of one coin with `outputs`, the change
+        output among them. The node counts each output as P2WPKH; a larger
+        one is added."""
+        est = self.pair_estimate(route, kind, len(outputs), rate)
+        extra = sum(max(0, len(CTxOut(v, spk).serialize()) - P2WPKH_OUTPUT_BYTES) for v, spk in outputs)
+        fee = est["fee_sat"] + fee_at(rate, extra)
+        return fee, {"fee_rate": float(rate), "estimated_pair_vsize": est["pair_vsize"] + extra,
+                     "estimated_proof_tx_weight": est["proof_tx_weight"], "verify_cost": est["verify_cost"]}
+
+    # ---- keys and addresses ----------------------------------------------
+
+    def seed(self):
+        if self._seed is None:
+            self._seed = self.store.seed()
+        return self._seed
+
+    def key(self, kind, change, index):
+        """m/purpose'/1'/0'/change/index (coin type 1: every test network)."""
+        digest = hmac.new(b"Bitcoin seed", self.seed(), hashlib.sha512).digest()
+        k, c = int.from_bytes(digest[:32], "big"), digest[32:]
+        for step in (PURPOSE[kind] | HARDENED, 1 | HARDENED, 0 | HARDENED, change, index):
+            k, c = self.testtx._ckd_priv(k, c, step)
+        key = ECKey()
+        key.set(k.to_bytes(32, "big"), compressed=True)
+        return key
+
+    def script(self, kind, change, index):
+        tag = f"{kind}/{change}/{index}"
+        cache = self.state["scripts"]
+        if tag not in cache:
+            cache[tag] = family_script(kind, self.key(kind, change, index)).hex()
+        return bytes.fromhex(cache[tag])
+
+    def address_of(self, spk):
+        if spk[:2] == bytes([0x00, 0x14]) and len(spk) == 22:
+            return encode_segwit_address(self.hrp, 0, spk[2:])
+        if spk[:2] == bytes([0x51, 0x20]) and len(spk) == 34:
+            return encode_segwit_address(self.hrp, 1, spk[2:])
+        if spk[:3] == bytes([0x76, 0xA9, 0x14]) and len(spk) == 25:
+            return byte_to_base58(spk[3:23], 111)
+        if spk[:2] == bytes([0xA9, 0x14]) and len(spk) == 23:
+            return byte_to_base58(spk[2:22], 196)
+        raise WalletError("internal: no address form for that script")
+
+    def path(self, kind, change, index):
+        return f"m/{PURPOSE[kind]}'/1'/0'/{change}/{index}"
+
+    def destination(self, address):
+        refuse_mainnet_address(address)
+        if "1" in address and address.lower().split("1")[0] in ("tb", "bcrt") and address.lower().split("1")[0] != self.hrp:
+            raise WalletError(f"that address is for another network (this node's prefix is {self.hrp})")
+        try:
+            return bytes(address_to_scriptpubkey(address))
+        except Exception:
+            raise WalletError("that address does not decode as a test-network address") from None
+
+    def known_scripts(self):
+        """{script hex: (kind, change, index)} for every address in the scan range."""
+        out = {}
+        for kind in KIND_NAME:
+            for change, counter in ((0, "next_index"), (1, "next_change")):
+                for index in range(self.state[counter].get(kind, 0) + self.gap):
+                    out[self.script(kind, change, index).hex()] = (kind, change, index)
+        return out
+
+    # ---- the second-factor tool ------------------------------------------
+
+    def tool(self, command, **kwargs):
+        if not os.path.exists(self.tool_path):
+            raise WalletError("the second-factor tool is not built: build the target qsave-wallet-tool, or give --tool")
+        seed = [] if command == "slh-verify" else [f"seed_file={self.store.seed_path}"]   # a verification reads no seed
+        argv = [self.tool_path, command] + seed + [f"{k}={v}" for k, v in kwargs.items()]
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=7200)
+        if p.returncode != 0:
+            raise WalletError(f"qsave-wallet-tool {command} failed: {p.stderr.strip()}")
+        return json.loads(p.stdout)
+
+    def loc_args(self, kind, change, index):
+        return dict(family=FAMILY[kind], network=self.network_id, account=0, change=change, index=index)
+
+    def reg_args(self, kind, change, index):
+        e = self.registry_entry()
+        return dict(param_set=e["parameter_set"], authority_profile=e["authority_profile"], format=RECORD_FORMAT_SINGLE,
+                    **self.loc_args(kind, change, index))
+
+    def sign_args(self, kind, change, index):
+        e = self.registry_entry()
+        return dict(factor_id=e["factor_id"], factor_version=e["factor_version"], **self.reg_args(kind, change, index))
+
+    def mover_key_args(self):
+        return dict(param_set=MOVER_PARAMETER_SET, authority_profile=MOVER_PROFILE_BYTE, format=RECORD_FORMAT_SINGLE,
+                    family=FAMILY["p2wpkh"], network=self.network_id, account=MOVER_KEY_ACCOUNT, change=0, index=0)
+
+    def mover_public_key(self):
+        """This wallet's mover key (made once, then kept in state.json)."""
+        cache = self.state.setdefault("mover_keys", {})
+        tag = str(self.network_id)
+        if tag not in cache:
+            cache[tag] = self.tool("reg-make", **self.mover_key_args())["public_key"]
+        return bytes.fromhex(cache[tag])
+
+    def mover_for(self, args):
+        """The mover tag of a transfer to recovery, or None: (nonce, what state.json keeps)."""
+        if args.mover_key and args.mover_pubkey_file:
+            raise WalletError("give --mover-key or --mover-pubkey-file, not both")
+        if args.mover_key:
+            pk, origin = self.mover_public_key(), "this wallet"
+        elif args.mover_pubkey_file:
+            try:
+                with open(args.mover_pubkey_file) as f:
+                    text = f.read().strip()
+            except OSError:
+                raise WalletError("cannot read the mover public key file") from None
+            pk, origin = hex_of_length(text, MOVER_PUBLIC_KEY_BYTES, "a mover public key (SLH-DSA-SHA2-128s)"), "a key file"
+        else:
+            return None, None
+        rnd = secrets.token_bytes(32)
+        nonce = mover_tag(pk, rnd)
+        return nonce, {"public_key": pk.hex(), "random": rnd.hex(), "tag": nonce.hex(), "key_from": origin}
+
+    def registration(self, kind, change, index):
+        """The registration of one address under the registry's entry (made
+        once, then kept in state.json)."""
+        e = self.registry_entry()
+        tag = f"{self.network_id}/{e['authority_profile']}/{e['parameter_set']}/{kind}/{change}/{index}"
+        cache = self.state["registrations"]
+        if tag not in cache:
+            reg = self.tool("reg-make", **self.reg_args(kind, change, index))
+            if reg["script_pub_key"] != self.script(kind, change, index).hex():
+                raise WalletError("internal: the tool derives another script for that address than this wallet does")
+            cache[tag] = reg
+        return cache[tag]
+
+    def statement(self, kind, change, index):
+        """The seed-derivation statement of one address: header core, Cx, script."""
+        tag = f"{self.network_id}/{kind}/{change}/{index}"
+        cache = self.state["statements"]
+        if tag not in cache:
+            st = self.tool("seed-info", **self.loc_args(kind, change, index))
+            if st["script_pub_key"] != self.script(kind, change, index).hex():
+                raise WalletError("internal: the tool derives another script for that address than this wallet does")
+            cache[tag] = st
+        return cache[tag]
+
+    def is_registered(self, kind, change, index):
+        try:
+            self.registry_entry()
+        except WalletError:
+            return False
+        return bool(self.rpc.getqsaveanchor(self.registration(kind, change, index)["record"]).get("anchored"))
+
+    # ---- exposure --------------------------------------------------------
+
+    @staticmethod
+    def tag(kind, change, index):
+        return f"{kind}/{change}/{index}"
+
+    def is_exposed(self, kind, change, index):
+        """Whether the address's public key is already public: a Taproot
+        output holds its key, and a spend this wallet made revealed the key of
+        the address it spent from. The wallet has no index of the chain: a
+        spend made by other software from the same seed is not known to it."""
+        return kind == "p2tr" or self.tag(kind, change, index) in self.state["exposed"]
+
+    def mark_exposed(self, coin):
+        t = self.tag(coin["kind"], coin["change"], coin["index"])
+        if t not in self.state["exposed"]:
+            self.state["exposed"].append(t)
+
+    def describe(self, kind, change, index):
+        return {"address": self.address_of(self.script(kind, change, index)), "type": KIND_NAME[kind], "path": self.path(kind, change, index)}
+
+    def routes(self, kind, change, index):
+        """The second factors this wallet can make for a coin of that address."""
+        out = []
+        if self.is_registered(kind, change, index):
+            out.append("registered")
+        if SEED_LANE[kind] in self.lanes():
+            out.append("seedproof")
+        return out
+
+    # ---- coins -----------------------------------------------------------
+
+    def coins(self):
+        """Every unspent output paying a wallet address: confirmed (from the
+        UTXO set) and unconfirmed (from the mempool), less what the mempool spends."""
+        known = self.known_scripts()
+        tip = self.rpc.getblockcount()
+        found = {}
+        res = self.rpc.scantxoutset("start", [{"desc": f"raw({s})"} for s in known])
+        if not res or not res.get("success"):
+            raise WalletError("the node's scantxoutset did not complete")
+        for u in res["unspents"]:
+            found[(u["txid"], u["vout"])] = dict(script=u["scriptPubKey"], amount=int(round(u["amount"] * COIN)),
+                                                 height=u["height"], coinbase=bool(u.get("coinbase", False)))
+        pool = self.rpc.getrawmempool()
+        if len(pool) <= 2000:
+            for txid in pool:
+                tx = self.rpc.getrawtransaction(txid, True)
+                for o in tx["vout"]:
+                    if o["scriptPubKey"]["hex"] in known:
+                        found[(txid, o["n"])] = dict(script=o["scriptPubKey"]["hex"], amount=int(round(o["value"] * COIN)),
+                                                     height=None, coinbase=False)
+        coins = []
+        for (txid, vout), c in sorted(found.items()):
+            if self.rpc.gettxout(txid, vout, True) is None:
+                continue  # spent by a transaction in the mempool
+            kind, change, index = known[c["script"]]
+            c.update(txid=txid, vout=vout, kind=kind, change=change, index=index,
+                     confirmations=0 if c["height"] is None else tip - c["height"] + 1)
+            coins.append(c)
+        return coins
+
+    def find_coin(self, outpoint):
+        try:
+            txid, vout = outpoint.split(":")
+            vout = int(vout)
+        except ValueError:
+            raise WalletError("an outpoint is written TXID:VOUT") from None
+        for c in self.coins():
+            if c["txid"] == txid and c["vout"] == vout:
+                return c
+        raise WalletError("that outpoint is not an unspent coin of this wallet")
+
+    def spendable(self, coin):
+        return not (coin["coinbase"] and coin["confirmations"] < 100)
+
+    # ---- transactions ----------------------------------------------------
+
+    def skeleton(self, coin, outputs):
+        tx = CTransaction()
+        tx.version = 2
+        txin = CTxIn(COutPoint(int(coin["txid"], 16), coin["vout"]), b"", 0xfffffffd)
+        if coin["kind"] == "p2sh":
+            key = self.key(coin["kind"], coin["change"], coin["index"])
+            txin.scriptSig = CScript([bytes(CScript([OP_0, hash160(key.get_pubkey().get_bytes())]))])
+        tx.vin = [txin]
+        tx.vout = [CTxOut(value, spk) for value, spk in outputs]
+        return tx
+
+    def plain_spend(self, coin, outputs):
+        """The ordinary signature only: no second factor, no carrier."""
+        tx = self.skeleton(coin, outputs)
+        return sign_first_factor(tx, coin["kind"], self.key(coin["kind"], coin["change"], coin["index"]), coin["amount"])
+
+    def factor_spend(self, coin, outputs, route):
+        """The spend with its carrier output and its paired proof transaction.
+        Returns (spend, proof transaction, facts for the report)."""
+        self.require_pair_carrier()
+        kind, change, index = coin["kind"], coin["change"], coin["index"]
+        key = self.key(kind, change, index)
+        prevouts = [{"amount_sat": coin["amount"], "scriptpubkey": coin["script"]}]
+        facts = {"route": route}
+        if route == "registered":
+            reg = self.registration(kind, change, index)
+            lane, commits = REGISTERED_LANE, [reg["commitment_root"]]
+        else:
+            st = self.statement(kind, change, index)
+            lane, commits = SEED_LANE[kind], [st["cx"]]
+        # Under the paired carrier the factor binds the spend's txid: the
+        # spend is signed with its carrier output first.
+        skeleton = self.skeleton(coin, outputs)
+        res = self.rpc.createqsavefactorspend(skeleton.serialize().hex(), prevouts, lane, commits)
+        with_carrier = tx_from_hex(res["hex"])
+        self.check_carrier_only(skeleton, with_carrier)
+        signed = sign_first_factor(with_carrier, kind, key, coin["amount"])
+        msgs = factor_messages(self.rpc, signed, prevouts, lane, commits)
+        started = time.time()
+        if route == "registered":
+            sig = bytes.fromhex(self.tool("reg-sign", **self.sign_args(kind, change, index), message=msgs["messages"][0])["signature"])
+            factor = encode_factor(bytes.fromhex(reg["record"]), bytes.fromhex(reg["commitment_blind"]),
+                                   bytes.fromhex(reg["source_proof"]), bytes.fromhex(reg["public_key"]), sig)
+        else:
+            res = self.tool("seed-prove", **self.loc_args(kind, change, index), amount=coin["amount"],
+                            ppih=msgs["proof_public_inputs_hashes"][0])
+            factor = bytes.fromhex(res["wire"])
+            facts["prover_seconds"] = round(res["prove_seconds"], 1)
+            facts["proof_bytes"] = res["proof_bytes"]
+        facts["factor_seconds"] = round(time.time() - started, 1)
+        facts["factor_bytes"] = len(factor)
+        tx, stack = attach_factors(self.rpc, signed, prevouts, lane, commits, [factor])
+        if tx.serialize() != signed.serialize() or stack is None:
+            raise WalletError("internal: the node returned another transaction than the one the factor was made for")
+        proof = proof_tx_for(self.rpc, tx, stack)
+        return tx, proof, facts
+
+    def check_carrier_only(self, skeleton, returned):
+        """The transaction the node returns is signed only if it is the
+        wallet's own with the profile's carrier output added and nothing else
+        changed."""
+        ours, theirs = CTransaction(skeleton), returned
+        ours.vout = list(skeleton.vout) + [CTxOut(0, bytes.fromhex(self.info()["pair_carrier_script"]))]
+        if ours.serialize_without_witness() != theirs.serialize_without_witness():
+            raise WalletError("the node returned a transaction that is not this wallet's with the carrier output added: "
+                              "nothing is signed")
+
+    def submit_pair(self, tx, proof, facts):
+        res = self.rpc.submitpackage([tx.serialize().hex(), proof.serialize().hex()], 0)
+        if res.get("package_msg") != "success":
+            reasons = sorted({r.get("error", "") for r in res.get("tx-results", {}).values() if r.get("error")})
+            raise WalletError("the node refuses the pair: " + "; ".join([res.get("package_msg", "?")] + reasons))
+        pair = vsize(tx.get_weight()) + vsize(proof.get_weight())
+        facts.update(txid=tx.txid_hex, proof_txid=proof.txid_hex, spend_weight=tx.get_weight(),
+                     proof_tx_weight=proof.get_weight(), proof_tx_bytes=len(proof.serialize()), pair_vsize=pair)
+        return facts
+
+    def send_plain(self, tx):
+        try:
+            return self.rpc.sendrawtransaction(tx.serialize().hex(), 0)
+        except JSONRPCException as e:
+            if e.error.get("code") == -27:
+                return tx.txid_hex  # the node has it already: sending it again changes nothing
+            raise WalletError("the node refuses the transaction: " + e.error.get("message", "?")) from None
+
+    def new_change(self, kind):
+        index = self.state["next_change"].get(kind, 0)
+        self.state["next_change"][kind] = index + 1
+        return (kind, 1, index)
+
+    def next_change_script(self, kind):
+        return self.script(*self.new_change(kind))
+
+    def change_for(self, coin, route, held):
+        """Where the change of a spend of `coin` goes: (script, what to tell
+        the user). `held` is the set of scripts that hold a coin now.
+
+        A registered spend sends its change to an address that is registered:
+        an unused change address `register` registered, of the coin's type
+        first. With none left: before advance registration ends, a new change
+        address, which `register` can still cover; after it ends, the address the coin is
+        at, which is registered. A seed-proof spend sends its change to a new
+        change address of the coin's type, which has the same seed lane."""
+        kind = coin["kind"]
+        if route != "registered":
+            loc = self.new_change(kind)
+            factor = "seed-proof capable" if SEED_LANE[kind] in self.lanes() else "recovery only"
+            return self.script(*loc), dict(self.describe(*loc), second_factor=factor)
+        pool = self.state["change_pool"]
+        for t in sorted(pool, key=lambda t: (t.split("/")[0] != kind, pool.index(t))):
+            k, ch, i = t.split("/")
+            loc = (k, int(ch), int(i))
+            pool.remove(t)
+            if self.script(*loc).hex() in held or not self.is_registered(*loc):
+                continue
+            return self.script(*loc), dict(self.describe(*loc), second_factor="registered",
+                                           note="an unused change address, registered before advance registration ends")
+        still_open, cutoff = self.registration_open()
+        if still_open:
+            loc = self.new_change(kind)
+            return self.script(*loc), dict(self.describe(*loc), second_factor="not registered yet",
+                                           note=f"no registered change address is left; run register before height {cutoff} to cover this one")
+        loc = (kind, coin["change"], coin["index"])
+        return self.script(*loc), dict(self.describe(*loc), second_factor="registered",
+                                       note="no registered change address is left and advance registration has ended: "
+                                            "the change returns to the address the coin was at, which is registered")
+
+    def default_route(self, coin):
+        """registered when the coin's address is registered, else seedproof, else None."""
+        routes = self.routes(coin["kind"], coin["change"], coin["index"])
+        return routes[0] if routes else None
+
+    def outputs_with_change(self, coin, outputs, fee, change_script):
+        change = coin["amount"] - fee - sum(v for v, _ in outputs)
+        if change < 0:
+            raise WalletError("the amount and the fee exceed the coin")
+        outs = list(outputs)
+        if change >= DUST:
+            outs.append((change, change_script))
+        return outs
+
+    # ---- recovery --------------------------------------------------------
+
+    def redirect(self, coin, rate, fixed_fee=None, nonce=None):
+        """The factorless transfer of the whole coin to the profile's recovery output."""
+        tt = self.testtx
+        info = self.require_profile()
+        if "recovery_template" not in info or "deployment_profile" not in info:
+            raise WalletError("the node's profile has no protective recovery")
+        allowed, why = recovery_entry_allowed(info)
+        if not allowed:
+            raise WalletError(why)
+        kind = coin["kind"]
+        key = self.key(kind, coin["change"], coin["index"])
+        spk = bytes.fromhex(coin["script"])
+        redeem = bytes(CScript([OP_0, hash160(key.get_pubkey().get_bytes())])) if kind == "p2sh" else b""
+        source = {"txid": coin["txid"], "vout": coin["vout"], "amount": coin["amount"], "spk": spk,
+                  "coinbase": coin["coinbase"], "base_type": BASE_TYPE[kind],
+                  "path_kind": PATH_EXTRACTED if kind == "p2sh" else PATH_MARKER, "executed_path": redeem}
+
+        def signer(tx):
+            if kind == "p2sh":
+                tx.vin[0].scriptSig = CScript([redeem])
+            sign_first_factor(tx, kind, key, coin["amount"])
+
+        # The lock time under which no block below the protected height can
+        # include the transfer: the wallet sends only where
+        # the output is protected, and the transaction it keeps in state.json
+        # until the node answers cannot be mined on a chain or a branch below
+        # that height either.
+        lock = tt.transfer_lock(info)
+        probe, _, _ = tt.build_redirect(info, source, fee=1, sign=signer, nonce=nonce, lock=lock)
+        weight = probe.get_weight()
+        cap = tt.recovery_fee_cap(info, weight)
+        if fixed_fee is not None and fixed_fee > cap:
+            raise WalletError(f"the recovery rule caps the fee of this transaction at {cap} satoshis; nothing is sent")
+        fee = fixed_fee if fixed_fee is not None else min(fee_at(rate, vsize(weight)), cap)
+        tx, script, record = tt.build_redirect(info, source, fee=fee, sign=signer, nonce=nonce, lock=lock)
+        desc = tt.encode_source_descriptor(0, source["txid"], source["vout"], source["amount"], spk, source["base_type"],
+                                           tt.CLASS_UNMIGRATED, source["path_kind"], redeem, source["coinbase"])
+        entry = dict(txid=tx.txid_hex, vout=0, value=tx.vout[0].nValue, spk=bytes(tx.vout[0].scriptPubKey).hex(),
+                     script=script.hex(), desc=desc.hex(), nonce=record.recovery_nonce.hex(),
+                     recovery_id=record.recovery_id.hex(), source_set_hash=record.source_set_hash.hex(),
+                     source_amount=coin["amount"], source_script=coin["script"], kind=kind, change=coin["change"],
+                     index=coin["index"], fee=fee, source_txid=coin["txid"], source_vout=coin["vout"], origin="this wallet")
+        return tx, entry
+
+    def redirect_many(self, coins, rate, fixed_fee=None, nonce=None):
+        """The factorless transfer of several whole coins in one transaction,
+        each to its own recovery output at the same index. Each output holds
+        its coin's value less an equal share of the fee."""
+        tt = self.testtx
+        info = self.require_profile()
+        if "recovery_template" not in info or "deployment_profile" not in info:
+            raise WalletError("the node's profile has no protective recovery")
+        allowed, why = recovery_entry_allowed(info)
+        if not allowed:
+            raise WalletError(why)
+        sources, signers, redeems = [], [], []
+        for coin in coins:
+            kind = coin["kind"]
+            key = self.key(kind, coin["change"], coin["index"])
+            spk = bytes.fromhex(coin["script"])
+            redeem = bytes(CScript([OP_0, hash160(key.get_pubkey().get_bytes())])) if kind == "p2sh" else b""
+            sources.append({"txid": coin["txid"], "vout": coin["vout"], "amount": coin["amount"], "spk": spk,
+                            "coinbase": coin["coinbase"], "base_type": BASE_TYPE[kind],
+                            "path_kind": PATH_EXTRACTED if kind == "p2sh" else PATH_MARKER, "executed_path": redeem})
+            signers.append((kind, key, coin["amount"], spk))
+            redeems.append(redeem)
+
+        def signer(tx):
+            for i, redeem in enumerate(redeems):
+                if redeem:
+                    tx.vin[i].scriptSig = CScript([redeem])
+            sign_first_factor_each(tx, signers)
+
+        n = len(coins)
+        lock = tt.transfer_lock(info)  # as in redirect()
+        probe, _ = tt.build_redirect_many(info, sources, fees=[1] * n, sign=signer, nonce=nonce, lock=lock)
+        weight = probe.get_weight()
+        # No input may pay more than an equal share of the transaction's cap.
+        share_cap = tt.recovery_fee_share_cap(info, weight, n)
+        if fixed_fee is not None:
+            share = -(-fixed_fee // n)
+            if share > share_cap:
+                raise WalletError(f"the recovery rule caps what each of these {n} coins pays at {share_cap} satoshis "
+                                  f"({share_cap * n} in all); nothing is sent")
+        else:
+            share = min(-(-fee_at(rate, vsize(weight)) // n), share_cap)
+        for coin in coins:
+            if coin["amount"] <= share:
+                raise WalletError(f"the coin {coin['txid']}:{coin['vout']} holds no more than its share of the fee "
+                                  f"({share} satoshis); nothing is sent")
+        tx, parts = tt.build_redirect_many(info, sources, fees=[share] * n, sign=signer, nonce=nonce, lock=lock)
+        entries = []
+        for i, (coin, part) in enumerate(zip(coins, parts)):
+            entries.append(dict(
+                txid=tx.txid_hex, vout=i, value=tx.vout[i].nValue, spk=bytes(tx.vout[i].scriptPubKey).hex(),
+                script=part["script"].hex(), desc=part["desc"].hex(), nonce=part["nonce"].hex(),
+                recovery_id=part["recovery_id"].hex(), source_set_hash=part["source_set_hash"].hex(),
+                source_amount=coin["amount"], source_script=coin["script"], kind=coin["kind"], change=coin["change"],
+                index=coin["index"], fee=share, source_txid=coin["txid"], source_vout=coin["vout"], origin="this wallet"))
+        return tx, entries
+
+    def node_entry(self, txid, vout):
+        """A recovery output as the node rebuilds it from the chain
+        (getqsaverecoveryentry), in the form state.json keeps, or None when the
+        node has no answer (the output is unconfirmed, or the node is pruned)."""
+        try:
+            e = self.rpc.getqsaverecoveryentry(txid, vout)
+        except JSONRPCException:
+            return None
+        # The node answers for one recovery output: its one source and itself.
+        if len(e["sources"]) != 1 or e["recovery_vouts"] != [vout]:
+            raise WalletError("the node describes that recovery output with several sources or several outputs; "
+                              "a recovery output has one source")
+        src = e["sources"][0]
+        return dict(txid=txid, vout=vout, value=e["amount_sat"], spk=e["scriptPubKey"], script=e["witness_script"],
+                    desc=src["descriptor"], nonce=e["recovery_nonce"], recovery_id=e["recovery_id"],
+                    source_set_hash=e["source_set_hash"], source_amount=src["amount_sat"], source_script=src["scriptPubKey"],
+                    source_txid=src["txid"], source_vout=src["vout"])
+
+    def recovery_entry(self, outpoint):
+        """What a release of `outpoint` needs. For an output this wallet sent
+        to recovery, state.json has it and the node's answer must agree. For
+        any other, the node's answer alone, when the coin that went to
+        recovery was at an address of this wallet."""
+        try:
+            txid, vout = outpoint.split(":")
+            vout = int(vout)
+            if len(bytes.fromhex(txid)) != 32:
+                raise ValueError
+        except ValueError:
+            raise WalletError("an outpoint is written TXID:VOUT") from None
+        if self.rpc.gettxout(txid, vout, True) is None:
+            raise WalletError("that recovery output is spent already, or the node does not have it")
+        kept = self.state["recovery"].get(outpoint)
+        seen = self.node_entry(txid, vout)
+        if kept is not None:
+            if seen is not None:
+                for field in ("value", "spk", "script", "desc", "nonce", "recovery_id", "source_set_hash", "source_amount", "source_script"):
+                    if kept[field] != seen[field]:
+                        raise WalletError(f"internal: state.json and the node disagree on '{field}' of that recovery output")
+            return kept
+        if seen is None:
+            raise WalletError("this wallet did not make that recovery output and the node does not describe it "
+                              "(getqsaverecoveryentry answers for a confirmed, unspent recovery output on a node that is not pruned)")
+        known = self.known_scripts()
+        if seen["source_script"] not in known:
+            raise WalletError("the coin that went to that recovery output was not at an address of this wallet "
+                              "(within the scan range: see --gap); this wallet has no factor for it")
+        kind, change, index = known[seen["source_script"]]
+        seen.update(kind=kind, change=change, index=index, fee=seen["source_amount"] - seen["value"], origin="the node",
+                    status="sent")
+        self.state["recovery"][outpoint] = seen
+        return seen
+
+    def reconcile(self):
+        """A redirection is written to state.json before it is submitted. If
+        the reply was lost, the next run asks the node where it stands."""
+        for op, e in self.state["recovery"].items():
+            if e.get("status") != "prepared":
+                continue
+            if self.rpc.gettxout(e["txid"], e["vout"], True) is not None:
+                e["status"] = "sent"
+                e.pop("raw", None)
+                self.notes.append(f"the redirection {e['txid']} was prepared in an earlier run with no reply recorded; the node has it")
+            elif self.rpc.gettxout(e["source_txid"], e["source_vout"], True) is not None:
+                self.notes.append(f"the redirection {e['txid']} was prepared and the node does not have it; "
+                                  f"to-recovery --coin {e['source_txid']}:{e['source_vout']} sends the same transaction again")
+            else:
+                e["status"] = "spent"
+                e.pop("raw", None)
+
+    def release_parts(self, entry, dest_spk, disclosed, route_number, dest_value):
+        """The release transaction (no pair carrier output yet) and its message."""
+        info = self.info()
+
+        class Record:
+            recovery_nonce = bytes.fromhex(entry["nonce"])
+            recovery_id = bytes.fromhex(entry["recovery_id"])
+            source_set_hash = bytes.fromhex(entry["source_set_hash"])
+
+        items = [(Record.recovery_nonce, [bytes.fromhex(entry["desc"])], disclosed)]
+        tx = CTransaction()
+        tx.vin = [CTxIn(COutPoint(int(entry["txid"], 16), entry["vout"]))]
+        tx.vout = [CTxOut(dest_value, CScript(dest_spk))]
+        for s in self.testtx.record_carrier_scripts(info, encode_release_record(route_number, items, b""), kind=RECORD_RELEASE):
+            tx.vout.append(CTxOut(0, s))
+        tx.wit.vtxinwit = [CTxInWitness()]
+        tx.wit.vtxinwit[0].scriptWitness.stack = [b"\x01", bytes.fromhex(entry["script"])]
+        digest = release_tx_digest(tx, [(entry["value"], bytes.fromhex(entry["spk"]))], 1, release_record_binding(route_number, items))
+        message = release_message(info["recovery_template"], Record, entry["txid"], entry["vout"], dest_spk, dest_value, digest)
+        return tx, message
+
+    def with_artifact(self, tx, artifact):
+        info = self.info()
+        tx.vout.append(CTxOut(0, bytes.fromhex(info["pair_carrier_script"])))
+        magic = bytes.fromhex(info["recovery_template"]["recovery_magic"])
+        return proof_tx_for(self.rpc, tx, [magic + bytes([RECORD_RELEASE_ARTIFACT]) + artifact])
+
+    def release(self, entry, dest_spk, disclosed, route, rate, fixed_fee=None):
+        """The owner's release of one recovery output, with its proof transaction."""
+        self.require_pair_carrier()
+        info = self.info()
+        kind, change, index = entry["kind"], entry["change"], entry["index"]
+        route_number = 1 if route == "registered" else 2
+        facts = {"route": route}
+        if route == "registered":
+            reg = self.registration(kind, change, index)
+
+            def registered_artifact(sig):
+                return encode_factor(bytes.fromhex(reg["record"]), bytes.fromhex(reg["commitment_blind"]),
+                                     bytes.fromhex(reg["source_proof"]), bytes.fromhex(reg["public_key"]), sig)
+            counted = len(registered_artifact(bytes(self.registry_entry()["signature_bytes"])))
+        else:
+            # Cx and the proof, the proof counted at the size cap of its family.
+            counted = 32 + self.pair_estimate("seedproof", kind, 2, rate)["factor_bytes"]
+        # The size is fixed before the factor exists: the same transaction
+        # with a placeholder of the factor's size.
+        probe, _ = self.release_parts(entry, dest_spk, disclosed, route_number, entry["value"])
+        probe_proof = self.with_artifact(probe, bytes(counted))
+        weight = probe.get_weight() + probe_proof.get_weight()
+        pair = vsize(probe.get_weight()) + vsize(probe_proof.get_weight())
+        cap = self.testtx.recovery_fee_cap(info, weight)
+        if fixed_fee is not None:
+            fee = fixed_fee
+        else:
+            fee = min(fee_at(rate, pair), cap)
+            facts.update(fee_rate=float(rate), estimated_pair_vsize=pair, recovery_fee_cap=cap)
+        dest_value = entry["value"] - fee
+        if dest_value < DUST:
+            raise WalletError("the fee leaves nothing to release")
+        tx, message = self.release_parts(entry, dest_spk, disclosed, route_number, dest_value)
+        facts.update(fee=fee, released_sat=dest_value)
+        started = time.time()
+        if route == "registered":
+            sig = bytes.fromhex(self.tool("reg-sign", **self.sign_args(kind, change, index), message=message.hex())["signature"])
+            artifact = registered_artifact(sig)
+        else:
+            binding = th("QSAVE/v1/seedproof-release", message)
+            res = self.tool("seed-prove", **self.loc_args(kind, change, index), amount=entry["source_amount"], ppih=binding.hex())
+            artifact = bytes.fromhex(res["cx"]) + bytes.fromhex(res["wire"])
+            facts["prover_seconds"] = round(res["prove_seconds"], 1)
+            facts["proof_bytes"] = res["proof_bytes"]
+        facts["factor_seconds"] = round(time.time() - started, 1)
+        facts["factor_bytes"] = len(artifact)
+        proof = self.with_artifact(tx, artifact)
+        return tx, proof, facts
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+def cmd_init(args):
+    store = Store(args.wallet_dir)
+    if args.mnemonic_file is not None:
+        mnemonic = check_mnemonic(read_mnemonic(args.mnemonic_file))
+        source = "imported"
+    else:
+        # OS entropy only (os.urandom through the secrets module). 24 words
+        # hold 256 bits; 12 words hold 128.
+        mnemonic = mnemonic_from_entropy(secrets.token_bytes(16 if args.words == 12 else 32))
+        source = "generated"
+    store.create(mnemonic)
+    words = len(mnemonic.split())
+    out = {"wallet_dir": store.dir, "seed": source, "words": words, "entropy_bits": words * 32 // 3,
+           "warning": "TEST wallet: the mnemonic and the seed are stored unencrypted in mnemonic.txt and seed.hex (mode 0600)"}
+    if args.show_mnemonic:
+        out["mnemonic"] = mnemonic
+    return out
+
+
+def cmd_status(w, args):
+    info = w.info()
+    chain = w.rpc.getblockchaininfo()
+    out = {"chain": chain["chain"], "height": chain["blocks"], "qsave_enabled": info.get("enabled", False),
+           "profile_name": info.get("profile_name", ""), "activation": info.get("activation", {}),
+           "optional_spend_height": info.get("optional_spend_height"), "mandatory_height": info.get("mandatory_height"),
+           "optional_spend_active": info.get("optional_spend_active"), "mandatory_active": info.get("mandatory_active"),
+           "carrier_kind": info.get("carrier_kind"), "pair_placement": info.get("pair_placement"),
+           "proof_systems": w.lanes(), "recovery_only_classes": info.get("recovery_only_classes", [])}
+    if not info.get("enabled"):
+        out["disabled_reason"] = info.get("disabled_reason")
+        return out
+    allowed, why = recovery_entry_allowed(info)
+    out["to_recovery_allowed"] = allowed
+    if not allowed:
+        out["to_recovery_refused_because"] = why
+    if "deployment_profile" in info:
+        dp = info["deployment_profile"]
+        out["deployment_profile_hash"] = dp["deployment_profile_hash"]
+        out["recovery_profile_hash"] = dp["recovery_profile_hash"]
+        out["maximum_recovery_fee_rate"] = dp["maximum_recovery_fee_rate"]
+        out["maximum_recovery_absolute_fee"] = dp["maximum_recovery_absolute_fee"]
+    if "recovery_template" in info:
+        rt = info["recovery_template"]
+        out["recovery_profile_id"] = rt["recovery_profile_id"]
+        out["recovery_policy_id"] = rt["recovery_policy_id"]
+        out["activation_id"] = rt["activation_id"]
+    reg = w.registry()
+    out["registry_in_force"] = reg.get("registry_in_force", False)
+    if reg.get("registry_in_force"):
+        out["registry_hash"] = reg["registry_hash"]
+        out["registry_network_id"] = reg["network_id"]
+        out["registry_cutoff_height"] = reg["cutoff_height"]
+        out["registry_cutoff_inclusive"] = reg["cutoff_inclusive"]
+        out["registration_open"] = w.registration_open()[0]
+        out["registry_entries"] = [{k: e[k] for k in ("authority_profile", "kind", "parameter_set", "parameter_set_name", "status",
+                                                      "record_formats", "source_profiles", "public_key_bytes", "signature_bytes",
+                                                      "verify_cost")} for e in reg["entries"]]
+        try:
+            out["registers_under_authority_profile"] = w.registry_entry()["authority_profile"]
+        except WalletError as e:
+            out["registers_under_authority_profile"] = None
+            out["registration_refused_because"] = str(e)
+    out["fee_rate_default"] = float(w.fee_rate(args))
+    return out
+
+
+def cmd_address(w, args):
+    kind = KINDS[args.type]
+    if args.index is None:
+        index = w.state["next_index"].get(kind, 0)
+    else:
+        index = args.index
+    w.state["next_index"][kind] = max(w.state["next_index"].get(kind, 0), index + 1)
+    spk = w.script(kind, 0, index)
+    return {"type": args.type, "path": w.path(kind, 0, index), "address": w.address_of(spk), "scriptPubKey": spk.hex()}
+
+
+def coin_row(w, c):
+    routes = w.routes(c["kind"], c["change"], c["index"])
+    status = "registered" if "registered" in routes else "seed-proof capable" if routes else "recovery only"
+    return {"outpoint": f"{c['txid']}:{c['vout']}", "type": KIND_NAME[c["kind"]], "path": w.path(c["kind"], c["change"], c["index"]),
+            "address": w.address_of(bytes.fromhex(c["script"])), "amount_sat": c["amount"], "confirmed": c["confirmations"] > 0,
+            "confirmations": c["confirmations"], "second_factor": status, "routes": routes,
+            "public_key_exposed": w.is_exposed(c["kind"], c["change"], c["index"])}
+
+
+def recovery_rows(w):
+    rows = []
+    for op, e in sorted(w.state["recovery"].items()):
+        if e.get("status") == "prepared":
+            rows.append({"outpoint": op, "type": "recovery output", "source_type": KIND_NAME[e["kind"]],
+                         "source_path": w.path(e["kind"], e["change"], e["index"]), "amount_sat": e["value"], "confirmed": False,
+                         "confirmations": 0, "second_factor": "prepared, not seen by the node",
+                         "routes": [], "made_by": e.get("origin", "this wallet")})
+            continue
+        out = w.rpc.gettxout(e["txid"], e["vout"], True)
+        if out is None:
+            continue
+        rows.append({"outpoint": op, "type": "recovery output", "source_type": KIND_NAME[e["kind"]],
+                     "source_path": w.path(e["kind"], e["change"], e["index"]), "amount_sat": e["value"],
+                     "confirmed": out["confirmations"] > 0, "confirmations": out["confirmations"], "second_factor": "in recovery",
+                     "routes": w.routes(e["kind"], e["change"], e["index"]), "made_by": e.get("origin", "this wallet")})
+    return rows
+
+
+def cmd_list(w, args):
+    return {"coins": [coin_row(w, c) for c in w.coins()], "in_recovery": recovery_rows(w)}
+
+
+def cmd_balance(w, args):
+    coins = w.coins()
+    by_type = {}
+    for c in coins:
+        by_type[KIND_NAME[c["kind"]]] = by_type.get(KIND_NAME[c["kind"]], 0) + c["amount"]
+    rec = [r for r in recovery_rows(w) if r["second_factor"] == "in recovery"]
+    return {"confirmed_sat": sum(c["amount"] for c in coins if c["confirmations"] > 0),
+            "unconfirmed_sat": sum(c["amount"] for c in coins if c["confirmations"] == 0),
+            "in_recovery_sat": sum(r["amount_sat"] for r in rec), "by_type_sat": by_type, "coins": len(coins)}
+
+
+def funding_coin(w, args, coins):
+    """The coin that pays for a registration, and the address the payment
+    exposes (None when its key is public already).
+
+    A registration protects addresses whose public keys are not public. The
+    ordinary signature of the paying coin reveals the key of the address it
+    is at, for every coin at that address. So the payer is, in this order:
+    the coin named with --fund-from; else the largest confirmed coin at an
+    address whose key is public already (a Taproot address, an address this
+    wallet has spent from, an address named with --allow-expose). With no
+    such coin the command refuses and says which addresses hold coins."""
+    confirmed = sorted((c for c in coins if c["confirmations"] > 0), key=lambda c: -c["amount"])
+
+    def loc(c):
+        return (c["kind"], c["change"], c["index"])
+
+    if args.fund_from is not None:
+        named = [c for c in confirmed if f"{c['txid']}:{c['vout']}" == args.fund_from]
+        if not named:
+            raise WalletError("--fund-from names no confirmed, spendable coin of this wallet")
+        return named[0], (None if w.is_exposed(*loc(named[0])) else w.address_of(bytes.fromhex(named[0]["script"])))
+    consented = set()
+    for address in args.allow_expose or []:
+        spk = w.destination(address).hex()
+        if spk not in w.known_scripts():
+            raise WalletError("--allow-expose names an address that is not this wallet's (within the scan range: see --gap)")
+        consented.add(spk)
+    for c in confirmed:
+        if w.is_exposed(*loc(c)):
+            return c, None
+        if c["script"] in consented:
+            return c, w.address_of(bytes.fromhex(c["script"]))
+    held = sorted({w.address_of(bytes.fromhex(c["script"])) for c in confirmed})
+    if not held:
+        raise WalletError("no confirmed coin of this wallet can pay the fee of the registration transaction")
+    raise WalletError("no coin at an address whose public key is already public can pay for the registration. "
+                      "Paying from another address reveals that address's public key, for every coin at it. "
+                      "Nothing is sent. Name the paying coin with --fund-from TXID:VOUT, or consent with "
+                      "--allow-expose ADDRESS. Addresses that hold confirmed coins: " + ", ".join(held))
+
+
+def cmd_register(w, args):
+    w.require_profile()
+    entry = w.registry_entry()
+    still_open, cutoff = w.registration_open()
+    if not still_open:
+        raise WalletError(f"advance registration ended at height {cutoff} (the next block is {w.rpc.getblockcount() + 1}): "
+                          "a record mined now is not anchored, so it is not sent")
+    if args.change_addresses < 0 or args.change_addresses > 16:
+        raise WalletError("--change-addresses is between 0 and 16")
+    coins = [c for c in w.coins() if w.spendable(c)]
+    if args.type is not None:
+        if args.index is None:
+            raise WalletError("--type needs --index")
+        targets = [(KINDS[args.type], 0, args.index)]
+        w.state["next_index"][KINDS[args.type]] = max(w.state["next_index"].get(KINDS[args.type], 0), args.index + 1)
+    else:
+        targets = sorted({(c["kind"], c["change"], c["index"]) for c in coins})
+    targets = [t for t in targets if not w.is_registered(*t)]
+    if not targets:
+        raise WalletError("nothing to register: every address that holds a coin is registered already")
+    coin, exposes = funding_coin(w, args, coins)
+    # The change of this transaction goes to a new address, registered by the
+    # same transaction: otherwise each registration would leave a coin behind
+    # that is not registered.
+    change_loc = w.new_change(coin["kind"])
+    change_script = w.script(*change_loc)
+    targets.append(change_loc)
+    # A run of unused change addresses for the change of later registered
+    # spends: after advance registration ends no address can be added.
+    spare = [w.new_change(KINDS[args.change_type]) for _ in range(args.change_addresses)]
+    targets += spare
+    regs = [w.registration(*t) for t in targets]
+    for reg in regs:
+        if not w.rpc.getqsaveanchor(reg["record"]).get("structure_valid"):
+            raise WalletError("the node's registry does not admit the record this wallet made under its entry "
+                              f"{entry['authority_profile']} ({entry['parameter_set_name']})")
+    info = w.info()
+    rate = w.fee_rate(args)
+    record_outputs = [(0, bytes(record_output(bytes.fromhex(r["record"])).scriptPubKey)) for r in regs]
+    out = {"registered": [{"type": KIND_NAME[k], "path": w.path(k, ch, i), "address": w.address_of(w.script(k, ch, i)),
+                           "record": r["record"], "commitment": r["commitment_root"],
+                           "source_proof_bytes": len(r["source_proof"]) // 2, "public_key_bytes": len(r["public_key"]) // 2}
+                          for (k, ch, i), r in zip(targets, regs, strict=True)],
+           "registry_entry": {"authority_profile": entry["authority_profile"], "parameter_set": entry["parameter_set"],
+                              "parameter_set_name": entry["parameter_set_name"], "record_format": RECORD_FORMAT_SINGLE},
+           "funding_coin": f"{coin['txid']}:{coin['vout']}",
+           "funding_address": w.address_of(bytes.fromhex(coin["script"])),
+           "exposes": [exposes] if exposes else [],
+           "change": dict(w.describe(*change_loc), second_factor="registered by this transaction"),
+           "spare_change_addresses": [w.describe(*t)["path"] for t in spare],
+           "cutoff_height": cutoff}
+    if not info.get("mandatory_active"):
+        # Before the mandatory height the funding coin needs its ordinary signature only.
+        if args.fee is not None:
+            fee = args.fee
+        else:
+            probe = w.plain_spend(coin, w.outputs_with_change(coin, record_outputs, DUST, change_script))
+            fee = fee_at(rate, vsize(probe.get_weight()))
+            out["fee_rate"] = float(rate)
+        tx = w.plain_spend(coin, w.outputs_with_change(coin, record_outputs, fee, change_script))
+        out["txid"] = w.send_plain(tx)
+        out["fee"] = fee
+    else:
+        route = w.default_route(coin)
+        if route is None:
+            raise WalletError("the mandatory stage is in force and the funding coin has no second factor")
+        fee, fee_facts = (args.fee, {}) if args.fee is not None else w.pair_fee(route, coin["kind"], record_outputs + [(0, change_script)], rate)
+        tx, proof, facts = w.factor_spend(coin, w.outputs_with_change(coin, record_outputs, fee, change_script), route)
+        facts.update(fee_facts)
+        out.update(w.submit_pair(tx, proof, facts), fee=fee)
+    w.mark_exposed(coin)
+    w.state["change_pool"] += [w.tag(*t) for t in spare]
+    out["note"] = "the record counts once it is mined at or below the height at which advance registration ends; the source proof travels with each spend"
+    return out
+
+
+def cmd_send(w, args):
+    dest = w.destination(args.to)
+    try:
+        sat = decimal.Decimal(args.amount) * COIN
+        if not sat.is_finite() or sat != sat.to_integral_value():
+            raise decimal.InvalidOperation
+        amount = int(sat)
+    except decimal.InvalidOperation:
+        raise WalletError("the amount is not a number of bitcoin with at most eight decimal places") from None
+    if amount < DUST:
+        raise WalletError("the amount is below the dust limit")
+    info = w.require_profile()
+    every = w.coins()
+    held = {c["script"] for c in every}
+    coins = [c for c in every if w.spendable(c)]
+    if args.coin:
+        coins = [c for c in coins if f"{c['txid']}:{c['vout']}" == args.coin]
+        if not coins:
+            raise WalletError("that outpoint is not a spendable coin of this wallet")
+    rate = w.fee_rate(args)
+    payment = [(amount, dest)]
+
+    plain_fees = {}
+
+    def plain_fee(coin):
+        """The fee of a spend with no factor: the same for every coin of one type."""
+        if args.fee is not None:
+            return args.fee
+        if coin["kind"] not in plain_fees:
+            probe = w.plain_spend(coin, payment + [(DUST, w.script(coin["kind"], coin["change"], coin["index"]))])
+            plain_fees[coin["kind"]] = fee_at(rate, vsize(probe.get_weight()))
+        return plain_fees[coin["kind"]]
+
+    def fee_for(coin, route, change_script=None):
+        """(fee, facts): --fee, or the rate times the node's estimate of the
+        pair. Before the change address is chosen, a change output of the
+        coin's own type is counted."""
+        if args.fee is not None:
+            return args.fee, {}
+        change_script = change_script or w.script(coin["kind"], coin["change"], coin["index"])
+        return w.pair_fee(route, coin["kind"], payment + [(0, change_script)], rate)
+
+    if args.force_no_factor:
+        # TEST FLAG: the ordinary signature alone, sent as it is. From the
+        # mandatory height the node refuses it.
+        fit = [c for c in coins if c["amount"] >= amount + plain_fee(c)]
+        if not fit:
+            raise WalletError("no single coin covers the amount and the fee (this wallet spends one coin per transaction)")
+        coin = min(fit, key=lambda c: c["amount"])
+        fee = plain_fee(coin)
+        tx = w.plain_spend(coin, w.outputs_with_change(coin, payment, fee, w.next_change_script(coin["kind"])))
+        txid = w.send_plain(tx)
+        w.mark_exposed(coin)
+        return {"route": "none (forced)", "coin": f"{coin['txid']}:{coin['vout']}", "txid": txid, "fee": fee}
+
+    if not info.get("optional_spend_active") and not info.get("mandatory_active"):
+        raise WalletError("the QSAVE rule is not in force on this chain yet (before the optional height): "
+                          "a factor cannot be carried; nothing is sent")
+    # One coin per transaction. Among the coins that have the route asked for
+    # (or any route), the smallest that covers the amount and the fee.
+    choices = []
+    for c in coins:
+        routes = w.routes(c["kind"], c["change"], c["index"])
+        route = args.route if args.route in routes else None if args.route else (routes[0] if routes else None)
+        if route is not None and c["amount"] >= amount + fee_for(c, route)[0]:
+            choices.append((c["amount"], route, c))
+    if not choices:
+        if not any(c["amount"] >= amount + plain_fee(c) for c in coins):
+            raise WalletError("no single coin covers the amount and the fee (this wallet spends one coin per transaction)")
+        wanted = f"the {args.route} route" if args.route else "a second factor"
+        raise WalletError(f"no coin that covers the amount has {wanted} available: nothing is sent. "
+                          "A coin without a factor can only go to recovery (to-recovery)")
+    _, route, coin = min(choices, key=lambda t: t[0])
+    change_script, change = w.change_for(coin, route, held)
+    fee, fee_facts = fee_for(coin, route, change_script)
+    outputs = w.outputs_with_change(coin, payment, fee, change_script)
+    tx, proof, facts = w.factor_spend(coin, outputs, route)
+    facts.update(fee_facts)
+    facts.update(coin=f"{coin['txid']}:{coin['vout']}", fee=fee, amount_sat=amount)
+    if len(outputs) > 1:
+        facts["change"] = dict(change, amount_sat=outputs[-1][0])
+    res = w.submit_pair(tx, proof, facts)
+    w.mark_exposed(coin)
+    return res
+
+
+ASSET_NOTE = ("moved alone: one input, one recovery output. The recovery output holds the first satoshis of the coin in "
+              "their order and the fee is the last ones, so an inscription stays in the recovery output unless it sits on "
+              "one of the last satoshis, which pay the fee. The transfer has no runestone, so any Runes go to its first "
+              "output that is not OP_RETURN: the recovery output")
+
+
+def asset_coins(args, in_transfer):
+    """The coins of this transfer that the user says may carry an inscription
+    or Runes: those named with --asset-coin, or every
+    coin with --assume-assets. The wallet cannot see either asset; it acts on
+    what it is told."""
+    named = list(args.asset_coin or [])
+    for name in named:
+        if name not in in_transfer:
+            raise WalletError(f"--asset-coin {name} is not a coin of this transfer")
+    return list(in_transfer) if args.assume_assets else [c for c in in_transfer if c in named]
+
+
+def cmd_to_recovery_many(w, args):
+    """to-recovery --coins A,B,C: several coins in one transaction, each to its own recovery output."""
+    wanted = [c for c in args.coins.split(",") if c]
+    if len(wanted) < 2 or len(set(wanted)) != len(wanted):
+        raise WalletError("--coins takes two or more different coins, TXID:VOUT,TXID:VOUT,...; for one coin use --coin")
+    flagged = asset_coins(args, wanted)
+    if flagged:
+        # In a transfer of several coins the satoshis are laid end to
+        # end: what one coin pays as fee is taken from the front of the next
+        # coin's range, so an inscription can land in another owner's output
+        # or in the fee, and Runes of every input go to the first output.
+        raise WalletError("a coin that may carry an inscription or Runes goes to recovery alone, nothing is sent: "
+                          + ", ".join(flagged) + ". Move each with to-recovery --coin TXID:VOUT --asset-coin TXID:VOUT, "
+                          "and the other coins without it")
+    coins = [w.find_coin(c) for c in wanted]
+    for coin in coins:
+        if not w.spendable(coin):
+            raise WalletError(f"the coinbase output {coin['txid']}:{coin['vout']} is not mature")
+    if len({coin["script"] for coin in coins}) != 1:
+        # The node refuses a transfer whose factorless inputs spend
+        # different scripts (qsave-recovery-entry-mixed-scripts).
+        raise WalletError("--coins takes coins of ONE address, nothing is sent: these are at different addresses. "
+                          "Move the coins of each address in a transfer of their own")
+    group = [f"{c['txid']}:{c['vout']}" for c in coins]
+    # A transfer prepared in an earlier run for exactly these coins, whose
+    # reply was lost, is sent again as it was.
+    again = sorted(((e["vout"], op, e) for op, e in w.state["recovery"].items()
+                    if e.get("status") == "prepared" and e.get("group") == group), key=lambda t: t[0])
+    if again:
+        entries = [e for _, _, e in again]
+        outpoints = [op for _, op, _ in again]
+        tx = tx_from_hex(entries[0]["raw"])
+    else:
+        nonce, mover = w.mover_for(args)
+        tx, entries = w.redirect_many(coins, w.fee_rate(args), args.fee, nonce)
+        outpoints = [f"{tx.txid_hex}:{i}" for i in range(len(entries))]
+        raw = tx.serialize().hex()
+        for op, entry in zip(outpoints, entries):
+            entry.update(status="prepared", raw=raw, group=group)
+            if mover is not None:
+                # One record, one nonce: the outputs of one transaction share the tag.
+                entry["mover"] = dict(mover)
+            w.state["recovery"][op] = entry
+        w.store.save()
+    txid = w.send_plain(tx)
+    if txid != entries[0]["txid"]:
+        raise WalletError("internal: the node reports another txid than the one written to state.json")
+    for entry in entries:
+        entry["status"] = "sent"
+        entry.pop("raw", None)
+    for coin in coins:
+        w.mark_exposed(coin)
+    return {"txid": txid,
+            "recovery_outputs": [{"recovery_outpoint": op, "source": src, "recovery_script_pub_key": e["spk"],
+                                  "amount_sat": e["value"], "fee": e["fee"]}
+                                 for op, src, e in zip(outpoints, group, entries)],
+            "fee": sum(e["fee"] for e in entries), "weight": tx.get_weight(), "sent_again": bool(again),
+            "lock_time": tx.nLockTime,
+            "mover": entries[0].get("mover", "no mover tag")}
+
+
+def cmd_to_recovery(w, args):
+    if args.coins is not None:
+        if args.coin is not None:
+            raise WalletError("give --coin or --coins, not both")
+        return cmd_to_recovery_many(w, args)
+    if args.coin is None:
+        raise WalletError("to-recovery needs --coin TXID:VOUT, or --coins TXID:VOUT,TXID:VOUT,...")
+    coin = w.find_coin(args.coin)
+    if not w.spendable(coin):
+        raise WalletError("that coinbase output is not mature")
+    is_asset = bool(asset_coins(args, [f"{coin['txid']}:{coin['vout']}"]))
+    # A redirection prepared in an earlier run for this coin, whose reply was
+    # lost, is sent again as it was: the same transaction, the same txid.
+    again = [(op, e) for op, e in w.state["recovery"].items()
+             if e.get("status") == "prepared" and (e["source_txid"], e["source_vout"]) == (coin["txid"], coin["vout"])]
+    if again:
+        outpoint, entry = again[0]
+        tx = tx_from_hex(entry["raw"])
+    else:
+        nonce, mover = w.mover_for(args)
+        tx, entry = w.redirect(coin, w.fee_rate(args), args.fee, nonce)
+        if mover is not None:
+            entry["mover"] = mover
+        outpoint = f"{tx.txid_hex}:0"
+        # Written to state.json before the node sees the transaction: if the
+        # reply is lost, what a release needs is on disk.
+        entry.update(status="prepared", raw=tx.serialize().hex())
+        w.state["recovery"][outpoint] = entry
+        w.store.save()
+    txid = w.send_plain(tx)
+    if txid != entry["txid"]:
+        raise WalletError("internal: the node reports another txid than the one written to state.json")
+    entry["status"] = "sent"
+    entry.pop("raw", None)
+    w.mark_exposed(coin)
+    out = {"txid": txid, "recovery_outpoint": outpoint, "recovery_script_pub_key": entry["spk"],
+           "amount_sat": entry["value"], "fee": entry["fee"], "weight": tx.get_weight(), "sent_again": bool(again),
+           "lock_time": tx.nLockTime,
+           "mover": entry.get("mover", "no mover tag")}
+    if is_asset:
+        # This IS the single-coin form: one input, its recovery output
+        # first, then outputs of value zero. Stated so that the user can check
+        # where an inscription's satoshi is.
+        if len(tx.vin) != 1 or tx.vout[0].nValue != entry["value"] or any(o.nValue for o in tx.vout[1:]):
+            raise WalletError("internal: the transfer of an asset coin is not one input and one recovery output")
+        out["asset_coin"] = {"kept_satoshis": f"0 to {entry['value'] - 1} of the coin, in the recovery output",
+                             "fee_satoshis": f"{entry['value']} to {entry['value'] + entry['fee'] - 1} of the coin (the last {entry['fee']})",
+                             "note": ASSET_NOTE}
+    return out
+
+
+def cmd_release(w, args):
+    dest = w.destination(args.to)
+    entry = w.recovery_entry(args.coin)
+    try:
+        witness_script = bytes.fromhex(args.dest_witness_script) if args.dest_witness_script else b""
+    except ValueError:
+        raise WalletError("--dest-witness-script is hex") from None
+    disclosed = release_destination(dest, witness_script, bytes.fromhex(entry["script"]))
+    routes = w.routes(entry["kind"], entry["change"], entry["index"])
+    route = args.route or (routes[0] if routes else None)
+    if route is None or route not in routes:
+        wanted = f"the {args.route} route" if args.route else "a second factor"
+        raise WalletError(f"this wallet has not {wanted} for the address that coin came from: nothing is sent")
+    tx, proof, facts = w.release(entry, dest, disclosed, route, w.fee_rate(args), args.fee)
+    facts["recovery_outpoint"] = args.coin
+    facts["made_by"] = entry.get("origin", "this wallet")
+    facts["source"] = w.describe(entry["kind"], entry["change"], entry["index"])
+    return w.submit_pair(tx, proof, facts)
+
+
+def split_outpoint(text):
+    try:
+        txid, vout = text.split(":")
+        if len(bytes.fromhex(txid)) != 32:
+            raise ValueError
+        return txid, int(vout)
+    except ValueError:
+        raise WalletError("an outpoint is written TXID:VOUT") from None
+
+
+def cmd_mover_key(w, args):
+    return {"public_key": w.mover_public_key().hex(), "parameter_set_name": "SLH-DSA-SHA2-128s", "profile_byte": MOVER_PROFILE_BYTE}
+
+
+def cmd_mover_claim(w, args):
+    """The claim that this wallet's mover key made the transfer that created a recovery output."""
+    txid, vout = split_outpoint(args.coin)
+    payee = hex_of_length(args.payee, 32, "--payee") if args.payee else bytes(32)
+    kept = w.state["recovery"].get(args.coin, {}).get("mover")
+    if args.random:
+        rnd = hex_of_length(args.random, 32, "--random")
+    elif kept is None:
+        if args.coin in w.state["recovery"]:
+            raise WalletError("no mover tag: that transfer to recovery was made without a mover key")
+        raise WalletError("this wallet did not make that recovery output; give the 32 random bytes of its tag with --random")
+    else:
+        rnd = bytes.fromhex(kept["random"])
+    pk = w.mover_public_key()
+    if kept is not None and not args.random and kept["public_key"] != pk.hex():
+        raise WalletError("that transfer carries the tag of another key (--mover-pubkey-file); the holder of that key makes the claim, "
+                          f"with --random {kept['random']}")
+    info = w.require_profile()
+    network_id = bytes.fromhex(info["recovery_template"]["network_id"])
+    message = mover_claim_message(network_id, txid, vout, payee)
+    sig = w.tool("reg-sign", **w.mover_key_args(), factor_id=MOVER_CLAIM_FACTOR_ID.hex(), factor_version=MOVER_CLAIM_VERSION,
+                 message=message.hex())["signature"]
+    return {"claim_version": 1, "txid": txid, "vout": vout, "network_id": network_id.hex(), "public_key": pk.hex(),
+            "random": rnd.hex(), "payee": payee.hex(), "signature": sig}
+
+
+def cmd_mover_verify(w, args):
+    """Check a claim against the chain, through the node. Needs no seed."""
+    try:
+        text = sys.stdin.read() if args.claim_file == "-" else open(args.claim_file).read()
+        claim = json.loads(text)
+        txid, vout = claim["txid"], int(claim["vout"])
+        pk = hex_of_length(claim["public_key"], MOVER_PUBLIC_KEY_BYTES, "public_key")
+        rnd = hex_of_length(claim["random"], 32, "random")
+        payee = hex_of_length(claim["payee"], 32, "payee")
+        claimed_network = hex_of_length(claim["network_id"], 32, "network_id")
+        sig = bytes.fromhex(claim["signature"])
+        if len(bytes.fromhex(txid)) != 32:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        raise WalletError("the claim file does not hold a claim (JSON: txid, vout, network_id, public_key, random, payee, signature)") from None
+    out = {"valid": False, "txid": txid, "vout": vout, "public_key": pk.hex(), "payee": payee.hex()}
+
+    def no(why):
+        out["reason"] = why
+        return out
+    info = w.require_profile()
+    network_id = bytes.fromhex(info["recovery_template"]["network_id"])
+    if claimed_network != network_id:
+        return no("the claim is for another network")
+    try:
+        e = w.rpc.getqsaverecoveryentry(txid, vout)
+    except JSONRPCException as err:
+        return no("the node does not describe that output as a recovery output of an entry record: " + err.error.get("message", "?"))
+    out["confirmations"] = e["confirmations"]
+    out["amount_sat"] = e["amount_sat"]
+    if mover_tag(pk, rnd).hex() != e["recovery_nonce"]:
+        return no("the entry's tag is not the tag of that public key and those random bytes")
+    message = mover_claim_message(network_id, txid, vout, payee)
+    res = w.tool("slh-verify", param_set=MOVER_PARAMETER_SET, public_key=pk.hex(), factor_id=MOVER_CLAIM_FACTOR_ID.hex(),
+                 factor_version=MOVER_CLAIM_VERSION, message=message.hex(), signature=sig.hex())
+    if not res["valid"]:
+        return no("the signature is not that key's signature over this claim (the output, the network and the payee)")
+    out["valid"] = True
+    return out
+
+
+COMMANDS = {"mover-key": cmd_mover_key, "mover-claim": cmd_mover_claim, "mover-verify": cmd_mover_verify,
+            "status": cmd_status, "address": cmd_address, "balance": cmd_balance, "list": cmd_list,
+            "register": cmd_register, "send": cmd_send, "to-recovery": cmd_to_recovery, "release": cmd_release}
+
+
+def connect(args):
+    """The RPC endpoint. A password is never taken from the command line: it
+    comes from the environment, from a file or from the node's cookie."""
+    url = args.rpcurl
+    if url and urllib.parse.urlparse(url).password:
+        raise WalletError("--rpcurl holds a password, and an argument shows in the process list: put the URL in "
+                          "QSAVE_WALLET_RPCURL or in a file (--rpcurl-file), or use --cookie-file")
+    if args.rpcurl_file:
+        with open(args.rpcurl_file) as f:
+            if stat.S_IMODE(os.fstat(f.fileno()).st_mode) & 0o077:
+                raise WalletError("the --rpcurl-file is readable by group or others: refusing (chmod 600)")
+            url = f.read().strip()
+    url = url or os.environ.get("QSAVE_WALLET_RPCURL")
+    if args.cookie_file:
+        if url:
+            parts = urllib.parse.urlparse(url)
+            host, port = parts.hostname, parts.port
+        else:
+            host, port = "127.0.0.1", args.rpcport
+        if not port:
+            raise WalletError("--cookie-file needs --rpcport, or an --rpcurl with a port")
+        with open(args.cookie_file) as f:
+            url = f"http://{f.read().strip()}@{'[' + host + ']' if ':' in host else host}:{port}"
+    if not url:
+        raise WalletError("give QSAVE_WALLET_RPCURL, --rpcurl-file, or --cookie-file with --rpcport")
+    require_loopback(url)
+    parts = urllib.parse.urlparse(url)
+    if parts.username is None or parts.password is None:
+        raise WalletError("the RPC endpoint has no user and password: give them in QSAVE_WALLET_RPCURL, --rpcurl-file or --cookie-file")
+    return AuthServiceProxy(url, timeout=args.rpctimeout)
+
+
+def main(argv=None):
+    # No abbreviations: "--mnemonic WORDS" must not be read as --mnemonic-file.
+    parser = argparse.ArgumentParser(prog="qsave-wallet", allow_abbrev=False,
+                                     description="QSAVE TEST wallet (test networks only; the seed is stored unencrypted).")
+    parser.add_argument("--wallet-dir", default=os.path.expanduser("~/.qsave-test-wallet"), help="where the seed and the state are kept")
+    parser.add_argument("--rpcurl", help="http://127.0.0.1:port with no password (the password: QSAVE_WALLET_RPCURL, --rpcurl-file or --cookie-file)")
+    parser.add_argument("--rpcurl-file", help="a file (mode 0600) holding http://user:password@127.0.0.1:port")
+    parser.add_argument("--cookie-file", help="the node's .cookie file (with --rpcport; host 127.0.0.1)")
+    parser.add_argument("--rpcport", type=int)
+    parser.add_argument("--rpctimeout", type=int, default=600, help="seconds")
+    parser.add_argument("--tool", default=os.environ.get("QSAVE_WALLET_TOOL", os.path.join(_REPO, "build", "bin", "qsave-wallet-tool")),
+                        help="the second-factor tool (default build/bin/qsave-wallet-tool)")
+    parser.add_argument("--gap", type=int, default=DEFAULT_GAP, help="addresses scanned beyond the last one handed out")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    class sub:
+        @staticmethod
+        def add_parser(name, **kwargs):
+            return subparsers.add_parser(name, allow_abbrev=False, **kwargs)
+
+    def fee_options(p):
+        p.add_argument("--fee-rate", type=decimal.Decimal, help="satoshis per virtual byte (default: the node's minimum)")
+        p.add_argument("--fee", type=int, help="satoshis, in place of a rate")
+
+    p = sub.add_parser("init", help="make a wallet: a new BIP39 seed from OS entropy, or --mnemonic-file to import")
+    p.add_argument("--mnemonic-file", help="import the BIP39 mnemonic in this file (mode 0600), or '-' for standard input "
+                                           "(English, empty passphrase)")
+    p.add_argument("--words", type=int, choices=(12, 24), default=24, help="24 words hold 256 bits of entropy (default), 12 hold 128")
+    p.add_argument("--show-mnemonic", action="store_true", help="print the mnemonic once (it is in mnemonic.txt either way)")
+
+    sub.add_parser("status", help="deployment state, profile, heights, registry, from the node")
+    p = sub.add_parser("address", help="an address of this wallet")
+    p.add_argument("--type", required=True, choices=sorted(KINDS))
+    p.add_argument("--index", type=int)
+    sub.add_parser("balance")
+    sub.add_parser("list", help="the coins, with the second factor each has")
+
+    p = sub.add_parser("register", help="register the SLH-DSA key of the addresses that hold coins (or of one address)")
+    p.add_argument("--type", choices=sorted(KINDS))
+    p.add_argument("--index", type=int)
+    p.add_argument("--fund-from", metavar="TXID:VOUT", help="the coin that pays; its address's public key is revealed")
+    p.add_argument("--allow-expose", metavar="ADDRESS", action="append",
+                   help="consent: a coin at this address may pay, which reveals the address's public key (may be repeated)")
+    p.add_argument("--change-addresses", type=int, default=DEFAULT_CHANGE_ADDRESSES,
+                   help="unused change addresses to register for the change of later registered spends")
+    p.add_argument("--change-type", choices=sorted(KINDS), default="p2wpkh", help="the type of those change addresses")
+    fee_options(p)
+
+    p = sub.add_parser("send", help="spend one coin with a second factor, as a spend and its paired proof transaction")
+    p.add_argument("--to", required=True)
+    p.add_argument("--amount", required=True, help="in bitcoin")
+    p.add_argument("--route", choices=("registered", "seedproof"))
+    p.add_argument("--coin", help="TXID:VOUT, to choose the coin")
+    fee_options(p)
+    p.add_argument("--force-no-factor", action="store_true", help="TEST FLAG: send with the ordinary signature only")
+
+    p = sub.add_parser("to-recovery", help="factorless transfer of a whole coin to the profile's recovery output")
+    p.add_argument("--coin", help="TXID:VOUT: one coin, one recovery output")
+    p.add_argument("--coins", metavar="TXID:VOUT,TXID:VOUT,...",
+                   help="several coins in one transaction: each goes to its own recovery output and pays an equal share of the fee")
+    p.add_argument("--asset-coin", metavar="TXID:VOUT", action="append",
+                   help="this coin may carry an inscription or Runes: it goes to recovery alone (with --coin); --coins refuses it")
+    p.add_argument("--assume-assets", action="store_true",
+                   help="treat every coin as one that may carry an inscription or Runes")
+    p.add_argument("--mover-key", action="store_true",
+                   help="put the tag of this wallet's mover key in the entry, to prove later who made the transfer (mover-claim)")
+    p.add_argument("--mover-pubkey-file", metavar="FILE",
+                   help="the same for another key: a file holding an SLH-DSA-SHA2-128s public key as 64 hex characters")
+    fee_options(p)
+
+    p = sub.add_parser("mover-key", help="print this wallet's mover public key (SLH-DSA-SHA2-128s)")
+
+    p = sub.add_parser("mover-claim", help="sign the claim that this wallet's mover key made a transfer to recovery")
+    p.add_argument("--coin", required=True, help="TXID:VOUT of the recovery output")
+    p.add_argument("--payee", metavar="HEX", help="32 bytes the claim binds, for whoever pays the mover (default: zeros)")
+    p.add_argument("--random", metavar="HEX", help="the 32 random bytes of the tag, when another wallet made the transfer")
+
+    p = sub.add_parser("mover-verify", help="check a mover claim against the chain, through the node")
+    p.add_argument("--claim-file", required=True, help="the claim as mover-claim prints it, or '-' for standard input")
+
+    p = sub.add_parser("release", help="owner release of a recovery output whose source coin was at an address of this wallet")
+    p.add_argument("--coin", required=True, help="TXID:VOUT of the recovery output")
+    p.add_argument("--to", required=True)
+    p.add_argument("--dest-witness-script", metavar="HEX", help="the witness script of a P2WSH destination (the release discloses it)")
+    p.add_argument("--route", choices=("registered", "seedproof"))
+    fee_options(p)
+
+    args = parser.parse_args(argv)
+    store = None
+    try:
+        # Refusals that need no node come first.
+        if getattr(args, "to", None):
+            refuse_mainnet_address(args.to)
+        if args.command == "init":
+            out = cmd_init(args)
+        else:
+            store = Store(args.wallet_dir).load()
+            w = Wallet(store, connect(args), args.tool, args.gap)
+            try:
+                w.reconcile()
+                out = COMMANDS[args.command](w, args)
+            finally:
+                store.save()
+                for note in w.notes:
+                    print(f"note: {note}", file=sys.stderr)
+        print(json.dumps(out, indent=2))
+    except WalletError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except JSONRPCException as e:
+        print(f"error: the node answered: {e.error.get('message', '?')}", file=sys.stderr)
+        return 1
+    except (OSError, http.client.HTTPException) as e:
+        print(f"error: {e.__class__.__name__}: {getattr(e, 'strerror', None) or 'cannot reach the node or a file'}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
