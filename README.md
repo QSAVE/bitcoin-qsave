@@ -1,3 +1,94 @@
+# QSAVE on Bitcoin Core
+
+This repository is Bitcoin Core at upstream commit `10dfdd4b9f` (development
+version 31.99.0, 29 May 2026) with the QSAVE rules added as 21 commits on
+top. `git log 10dfdd4b9f..HEAD` lists them. The branch is `qsave`.
+
+## Status
+
+This is reference code for four BIP drafts under discussion. It runs on regtest
+and on a development network. On mainnet, testnet3, testnet4 and the default
+signet the QSAVE deployment is set to never active, the node loads no QSAVE
+profile, and it refuses to start with an argument that selects one. The tests
+that show this are listed under "Mainnet" below.
+
+Review of the code so far is internal. An audit by an outside firm is still to
+come. `KNOWN_ISSUES.md` lists the defects and unfinished parts known at this
+commit. Read it before relying on any behaviour described here.
+
+## What the rules do
+
+After activation a spend carries a second factor beside the existing
+signature: a post-quantum signature or a proof. A spend with no second factor
+pays the whole coin, less the fee, to a recovery output, and the owner releases
+it later with a second factor.
+
+Two second factors are built:
+
+- Registered route. Before advance registration ends, the owner records an
+  SLH-DSA-SHA2-128s public key for an address. A later spend carries an SLH-DSA
+  signature. A plain m-of-n P2SH or P2WSH multisignature script registers one
+  record for each signer.
+- Seed proof. The owner proves knowledge of the BIP39 seed that derives the
+  address, with no registration. Four address types are covered: P2PKH,
+  P2SH-P2WPKH, P2WPKH and the Taproot key path.
+
+A coin with neither factor is spent through recovery.
+
+## Where to read
+
+| Subject | Path |
+|---|---|
+| The rule | `src/consensus/qsave/` |
+| Registered route | `src/consensus/qsave/registered/`, `src/crypto/slhdsa.cpp` |
+| Seed proof | `src/consensus/qsave/seedproof/`, `src/consensus/qsave/stark/` |
+| Recovery and the recovery pool | `src/consensus/qsave/recovery/` |
+| Activation | `src/node/qsave_activation.cpp`, `src/kernel/chainparams.cpp` |
+| Test wallet (regtest and the development network) | `contrib/qsave-wallet/` |
+| Limits of the rule as built | `doc/qsave/qsave-limitations.md` |
+| Known defects | `KNOWN_ISSUES.md` |
+
+The four BIP drafts are in [`doc/qsave/bips/`](doc/qsave/bips/):
+
+- [Conditional spending](doc/qsave/bips/bip-qsave-conditional-spending.mediawiki)
+- [Watermarks and the registry](doc/qsave/bips/bip-qsave-watermarks.mediawiki)
+- [Seed-derivation factor](doc/qsave/bips/bip-qsave-seed-derivation-factor.mediawiki)
+- [Protective recovery](doc/qsave/bips/bip-qsave-protective-recovery.mediawiki)
+
+The BIP drafts are licensed under BSD-3-Clause.
+
+## Build and test
+
+Build as Bitcoin Core: see `doc/build-*.md`. Then:
+
+    build/bin/test_bitcoin --run_test='qsave_*:!qsave_ckd_air_tests:!qsave_leaf_binding_tests:!qsave_seedproof_dishonest_tests:!qsave_unified_seed_stark_tests'
+    build/test/functional/test_runner.py feature_qsave_mainnet.py feature_qsave_stopship.py
+
+The four suites left out of that command prove and verify many seed proofs and
+take far longer than the rest. Run each by name.
+
+## Mainnet
+
+These tests show that the rules stay inactive on mainnet and the public test
+networks:
+
+- `src/test/qsave_activation_tests.cpp`: `mainnet_parameters_are_never_active`,
+  `no_profile_loads_on_mainnet_under_any_arguments`,
+  `startup_check_refuses_any_profile_on_mainnet`,
+  `mainnet_refuses_the_test_arguments`
+- `src/test/qsave_registered_registry_tests.cpp`:
+  `no_registry_on_mainnet_or_public_test_chains`
+- `test/functional/feature_qsave_mainnet.py`, `feature_qsave_stopship.py`,
+  `tool_qsave_wallet_mainnet.py`
+
+## Licence
+
+The code is under the MIT License (`COPYING`). The rules practise patent
+applications owned by QKey Co., licensed royalty-free to every implementer of a
+complete QSAVE system (`PATENTS`). `LICENSE-QSAVE.md` explains how the two fit.
+
+The upstream Bitcoin Core README follows.
+
 Bitcoin Core integration/staging tree
 =====================================
 

@@ -1,21 +1,13 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+This repository is a fork of Bitcoin Core. Report a vulnerability in the QSAVE
+code to support@qkey.co. The QSAVE code is `src/consensus/qsave`,
+`src/crypto/slhdsa*`, the QSAVE parts of validation, the mempool, the wallet
+and the RPCs, and the tools under `contrib/qsave*` and `contrib/qd4-index`.
 
-See our website for versions of Bitcoin Core that are currently supported with
-security updates: https://bitcoincore.org/en/lifecycle/#schedule
+Report a vulnerability in Bitcoin Core itself to the Bitcoin Core project, as
+its own security policy describes: https://github.com/bitcoin/bitcoin/security/policy
 
-## Reporting a Vulnerability
-
-To report security issues send an email to security@bitcoincore.org (not for support).
-
-The following keys may be used to communicate sensitive information to developers:
-
-| Name | Fingerprint |
-|------|-------------|
-| Pieter Wuille | 133E AC17 9436 F14A 5CF1  B794 860F EB80 4E66 9320 |
-| Michael Ford | E777 299F C265 DD04 7930  70EB 944D 35F9 AC3D B76A |
-| Ava Chow | 1528 1230 0785 C964 44D3  334D 1756 5732 E08E 5E41 |
-| Niklas Gögge | 2CBB F208 E594 BF43 9B5F 276C 7465 CFFF 6793 242E |
-
-You can import a key by running the following command with that individual’s fingerprint: `gpg --keyserver hkps://keys.openpgp.org --recv-keys "<fingerprint>"` Ensure that you put quotes around fingerprints containing spaces.
+Supported versions: the head of the `qsave` branch. The QSAVE rules are active
+on regtest and on a development network only. `KNOWN_ISSUES.md` lists the
+defects that are known and open at this commit.

@@ -1,0 +1,77 @@
+QSAVE PATENT NOTICE AND GRANT
+
+1. Disclosure
+
+The QSAVE rules implemented in this software practise inventions claimed in
+the following patent applications, owned by QKey Co.:
+
+  US Non-Provisional Patent Application No. 19/690,012
+  "Systems and Methods for Asymmetric Post-Quantum Ownership Proof, Recovery,
+  and Quantum-Hardening of Blockchain Assets"
+  Filed 27 May 2026. Inventors: James Peter Tagg and Benjamin Joseph Murphy.
+  Publication number: US 2026-0330454 A1
+
+  Priority provisional applications: 63/818,575 (5 June 2025), 63/834,401
+  (3 July 2025), 63/856,104 (1 August 2025), 63/859,254 (7 August 2025) and
+  63/865,342 (17 August 2025).
+
+together with all continuations, divisionals, continuations-in-part,
+reissues and foreign counterparts (the "Licensed Patents").
+
+QKey Co. has licensed the Licensed Patents to QSAVE Foundation Company Ltd
+for the QSAVE protocol under the Protocol-Critical IP License of
+13 July 2026. That licence is perpetual, irrevocable, worldwide,
+royalty-free and sublicensable. This notice states the terms on which every
+implementer receives the same rights.
+
+2. Grant
+
+Any person may make, use, sell, offer for sale, import and distribute an
+implementation of the QSAVE protocol under the Licensed Patents, free of
+charge and free of royalty. The grant covers commercial and non-commercial
+use, any supported blockchain, and any software, whether or not it is
+derived from this repository. No approval and no fee is required from QKey
+Co. or from QSAVE Foundation.
+
+3. Condition: a complete QSAVE system
+
+The grant applies to a complete QSAVE system. A complete QSAVE system
+contains both of these elements:
+
+  (a) the protection element: the second factor that hardens a coin against
+      a compromised signature key; and
+
+  (b) the recovery element: protective recovery, which returns recovered
+      assets to their original owners and directs unclaimed value to the
+      QSAVE public-good fund through the protocol's process.
+
+An implementation that contains element (a) without element (b) is outside
+the grant and receives no licence under the Licensed Patents.
+
+4. Other terms
+
+  (a) Conformance. The implementation conforms to the published QSAVE
+      interoperability standard, so that registrations, claims and
+      recoveries work across implementations.
+  (b) No endorsement. An implementer may state that its software is
+      compatible with QSAVE. This notice grants no right to the QKey or
+      QSAVE names or marks and implies no endorsement or certification.
+  (c) Law. Use complies with applicable law and sanctions.
+
+5. Covenant
+
+QKey Co. covenants not to sue any person for practising the Licensed
+Patents in a complete QSAVE system on the terms above. The covenant binds
+QKey Co.'s successors, assigns and any transferee of the Licensed Patents.
+
+6. What is reserved
+
+This notice grants no rights in the QKey wallet factory, the QKey chain
+factory, QKey's own wallet implementations or QKey's commercial products.
+QKey Co. licenses those separately. See LICENSE-QSAVE.md.
+
+7. Copyright
+
+Copyright in this software is licensed separately under the MIT License in
+the file COPYING. This notice concerns patents and does not limit that
+licence.

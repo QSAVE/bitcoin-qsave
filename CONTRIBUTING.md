@@ -1,3 +1,13 @@
+# Contributing to the QSAVE fork
+
+The QSAVE rules are specified in four BIP drafts in `doc/qsave/bips/`. Report a
+vulnerability as `SECURITY.md` says.
+
+Pull requests from outside the project are not accepted at present. Report a defect as an issue. Proposed changes to the rules belong on the bitcoindev mailing list.
+
+Changes to Bitcoin Core itself go to the Bitcoin Core project. Its guide
+follows.
+
 Contributing to Bitcoin Core
 ============================
 
