@@ -1,0 +1,1227 @@
+<pre>
+  BIP: ?
+  Layer: Consensus (soft fork)
+  Title: Protective-Recovery Outputs and Claim Release
+  Authors: James Tagg <james@taggs.com>
+  Status: Draft
+  Type: Specification
+  Assigned: ?
+  License: BSD-3-Clause
+  Version: 0.3.19
+</pre>
+
+==Introduction==
+
+===Abstract===
+
+This document defines protective-recovery outputs for bitcoin redirected under the universal QSAVE conditional-spending rule. It applies whenever any <code>UNMIGRATED_TWO_FACTOR_REQUIRED</code> input satisfies its original Bitcoin authority but lacks a valid automatic second factor. It is not limited to P2PK, Satoshi-era coins, exposed public keys, old outputs, or any address class.
+
+The proposal specifies how a recovery transaction commits to its source UTXOs and universal-scope result, how recognized recovery control is established, how rapid owner recovery releases value to the outputs that the owner's second factor signs, how other claims are recorded, and how provisional releases, retained reserves, challenge periods, and final dispositions are authorized.
+
+A protective-recovery output's governance branch is controlled by a control structure that the recovery profile carries as data: groups of keyholders with thresholds, levels that name the groups that must sign and a delay, and veto holders. Every keyholder and veto holder signs with a classical key and a QD5 Profile S key. A release on evidence at a level with a delay pays a pending output; during the delay any one veto holder can send it back to recovery, and a veto lapses unless a second holder confirms it. The owner branch is different in kind: a holder whose automatic factor signs the exact release transaction spends without any keyholder's participation.
+
+Watermarks and other evidence affect the recovery schedule rather than the validity of the original redirection transaction. A strong but non-consensus watermark may justify an 80% provisional release with 20% held in reserve, while weaker evidence may require a smaller staged release and a longer challenge period. The exact schedules are selected by an activated recovery policy and committed when coins enter recovery.
+
+Bitcoin consensus can verify scripts, signatures, proof carriers, amounts, timelocks, policy identifiers, and threshold-authorized certificates. It cannot determine lawful ownership, whether a court process is complete, or whether conduct is legally white-hat. This document states that boundary expressly.
+
+This proposal is the recovery BIP in the QSAVE suite, which has four drafts in the emergency deployment. The conditional-spending proposal decides when recovery is mandatory. The Quantum Watermarks and Automatic-Factor Registry proposal defines automatic factors and recovery evidence classes. The seed-derivation proposal specifies the direct seed/root factor for the standard HD wallet families. The P2MR zk-STARK proposal is a fifth draft, outside the emergency deployment, that describes one possible post-quantum-native destination. Those drafts do not yet have assigned BIP numbers, so their dependencies are stated in the body.
+
+The emergency deployment activates this proposal together with the conditional-spending proposal and the seed-derivation factor. The P2MR zk-STARK proposal is outside that deployment.
+
+===Copyright===
+
+This document is licensed under the 3-clause BSD license.
+
+===Motivation===
+
+Under the QSAVE conditional-spending proposal, a transaction containing any unmigrated input that satisfies its original Bitcoin authorization but lacks an approved post-quantum second factor may send spendable value only to protective recovery. This prevents a quantum attacker from choosing a beneficial destination. The QSAVE suite is a different track from BIP 361 and Hourglass: it defines no signature sunset, no Phase B residual burn, and no Hourglass throttled classical spend. Protective recovery is the permanent fallback, not a temporary window before unspendability.
+
+BIP 360 explains why the rule cannot stop with public keys already visible on-chain. A concealed-key output can become vulnerable when its ordinary spend reveals a classical public key in the mempool. Protective recovery must therefore be available for every output class selected by the universal rule, including concealed-key and script-tree outputs when their executed paths are not post-quantum native.
+
+Destination restriction is useful only if an attacker cannot nominate the recovery keys. A script shape such as two 3-of-5 groups is insufficient by itself: an attacker could fill every slot with attacker-controlled keys. Recognized recovery therefore requires a consensus-pinned recovery profile.
+
+Once value enters recovery, ownership may be demonstrated by very different evidence. A direct wallet proof may be conclusive. A signed watermark registered in advance may be strong but not accepted by Bitcoin consensus. An exchange trail, probate record, or law-enforcement package may be persuasive but require review. Different evidence carries different risks of a later competing claim. The release process should reflect those risks through staged payment, reserves, bonds, and time.
+
+==Design==
+
+* Prevent the first-factor signer from selecting recovery authorities or release destinations.
+* Require the keyholders of a level named by the recovery profile, each with a classical and a post-quantum signature, for every assessed release or reserve disposition, and give veto holders a delay in which to stop it; rapid owner recovery is authorized by the owner's automatic factor and needs no keyholder.
+* Bind every recovery output to the source UTXOs and policy in force at entry.
+* Give every source its own recovery output, so that each owner recovers independently.
+* Accept recovery entry from every output class covered by universal conditional spending.
+* Release value promptly, to the outputs the holder's automatic factor signs, when the original holder later supplies a complete automatic factor.
+* Preserve claims for holders who did not register a watermark.
+* Allow strong non-consensus watermarks to improve recovery terms.
+* Retain enough value, bond, insurance, or clawback recourse to protect competing claimants.
+* Enforce minimum block-height delays where possible.
+* Keep private evidence off-chain while committing to its reviewed form.
+* Distinguish consensus enforcement from legal and evidentiary judgment.
+
+===Non-Goals===
+
+* This document does not make Bitcoin nodes courts or arbitrators.
+* It does not confer legal title, legal immunity, or a finding that a recovery actor is white-hat.
+* It does not require private evidence to be published.
+* It does not hard-code a foundation, company, token, or national jurisdiction into Bitcoin consensus.
+* It does not dispose of a recovered coin. A recovered coin is held for its owner or a successful claimant. (See "Held for the owner".)
+* It does not claim that a 20% reserve alone can cure an erroneous 80% release.
+* It does not specify any watermark byte format; QD4 and the superseded QD3 are defined by their own specifications.
+
+===Terminology===
+
+'''Recovery profile'''
+
+A consensus-pinned description of the recognized recovery script, the control structure, certificate format, fee rules, and policy identifiers.
+
+'''Control structure'''
+
+The part of the recovery profile that names the keyholders, their groups and thresholds, the levels at which they may release, the delay of each level, and the veto holders.
+
+'''Level'''
+
+One way a release on evidence may be authorized: a list of groups that must all sign at their thresholds, and a delay in blocks before the release becomes final.
+
+'''Pending output'''
+
+The output a release on evidence pays at a level with a delay. It holds the claimant's part and the reserve until the delay ends, and a veto holder can stop it during the delay.
+
+'''Veto holder'''
+
+A party named in the control structure who may stop a pending release during its delay. A veto lapses unless a second veto holder confirms it, and a confirmed veto returns the coin to recovery. A veto holder can do nothing else with a coin.
+
+'''Recovery policy'''
+
+A versioned schedule mapping a verified evidence class to provisional release, reserve, bond, challenge period, and permitted final dispositions.
+
+'''Recovery record'''
+
+A canonical commitment in the redirection transaction binding source UTXOs, recovery outputs, recovery profile, and recovery policy.
+
+'''Claim certificate'''
+
+A statement, authorized by the keyholders of one level, committing to a claim, evidence assessment, destination, release schedule, and transaction.
+
+'''Provisional release'''
+
+Value released before all challenge and finality processes have ended.
+
+'''Rapid owner recovery'''
+
+A release path for a holder who supplies the automatic factor for every source item being released. The factor MUST bind the recovery identifier, the spent recovery outpoint and the exact release transaction, outputs included. The release requires no proof about the destination.
+
+'''Reserve'''
+
+Value retained under the recovery policy to answer a competing claim, fraud finding, appeal, sanctions restriction, cost award, or other defined contingency.
+
+'''Quiet-title finality'''
+
+An external determination that the applicable notice, challenge, adjudication, and appeal processes have reached the finality standard named by the recovery policy. Bitcoin nodes verify only the certificate and timelock that attest this event; they do not determine the legal fact themselves.
+
+'''Externally authenticated evidence'''
+
+Evidence protected by cryptographic controls outside Bitcoin's direct chain record, such as encrypted and digitally signed law-enforcement material, authenticated institutional logs, or trusted timestamps. Such controls can make the evidence strong in a legal or investigative sense without making its contents or meaning directly verifiable by every Bitcoin node.
+
+===Trust and consensus boundary===
+
+Consensus enforces:
+
+* whether an entry output matches the activated recovery profile;
+* whether the recovery record commits to the source transaction and outputs;
+* whether the keyholders of the level a release names authorize it, each with a classical and a Profile S signature;
+* whether the owner's automatic factor authorizes the exact release transaction;
+* whether the claim certificate is canonical and transaction-bound;
+* whether released and reserved amounts match the declared policy schedule;
+* whether minimum block-height delays have elapsed;
+* whether a veto or a confirmation is signed by a named veto holder and pays the output that the veto rules fix; and
+* whether destinations satisfy the active release rules.
+
+Consensus does not establish:
+
+* the claimant's identity or lawful ownership;
+* the truth of private documents;
+* the adequacy of notice under a jurisdiction's law;
+* whether a court order, probate process, or law-enforcement record is legally final; or
+* whether a recovery action receives legal white-hat protection.
+
+Those facts are attested by the keyholders under the published recovery framework. Their ability to attest them is a trust assumption, not a cryptographic proof of the underlying facts.
+
+==Specification==
+
+The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, and MAY are to be interpreted as described in RFC 2119.
+
+===Conditional-spending entry interface===
+
+The conditional-spending state machine is authoritative for entry. After ordinary Bitcoin validation, it classifies every input as <code>POST_QUANTUM_NATIVE</code> or <code>UNMIGRATED_TWO_FACTOR_REQUIRED</code>. If any unmigrated input lacks a valid automatic factor, the entire transaction is recovery-only.
+
+The following rules apply without regard to output age, address prefix, coinbase origin, or prior public-key exposure:
+
+# a post-quantum-native input does not trigger recovery;
+# an unmigrated input with a valid automatic factor does not trigger recovery;
+# one unmigrated input without a valid automatic factor triggers recovery for every spendable output in the transaction; and
+# no input class is exempt merely because this recovery implementation lacks a specialized proof for it.
+
+Every recognized recovery profile MUST accept the canonical source descriptors produced for P2PK, P2PKH, P2SH, bare scripts, bare multisignature, P2WPKH, P2WSH, P2TR, P2MR, matured coinbase outputs and unknown future paths. Unknown paths remain recoverable through their exact prevout and executed-script commitments; they do not escape the rule and must not be frozen by a parser that understands only common wallet templates.
+
+===Recovery control structure===
+
+A recovery output has two spending paths. A spender who can prove ownership with an automatic factor uses the owner path. Every other release uses the governance path, under the control structure of the recovery profile.
+
+<source>
+Owner path      : valid automatic factor over the exact release
+                  transaction, outputs included        -> spend to the signed outputs
+Governance path : the keyholders of one level, each with a
+                  classical signature and a QD5 Profile S
+                  signature, under a claim certificate  -> a pending output, or the
+                                                           destination at a level
+                                                           with no delay
+</source>
+
+The paths are alternatives within one script. The owner path completes in a single transaction. There is no state in which value must first be admitted by the governance path in order to leave by the owner path.
+
+'''The owner path is atomic and needs no governance.''' A holder whose automatic factor signs the release transaction spends the recovery output to the signed outputs in one transaction. Nothing is escrowed, nothing is staged, and no keyholder participates. The keyholders are the authority for the '''other''' branch, the one taken when ownership cannot be proved and a judgment is therefore required.
+
+The owner path remains available for as long as the coin is in a recovery or reserve output. A holder who recovers a lost seed years after entry uses the same branch on the same terms. This is what makes protective recovery perpetual rather than a window.
+
+In a SegWit v0 P2WSH construction, the witness script is:
+
+<source>
+<record_version> <network_id> OP_2DROP
+<activation_id> <recovery_profile_id> OP_2DROP
+<recovery_policy_id> <recovery_id> OP_2DROP
+<source_set_hash> OP_DROP                  # a recovery output
+<source_set_hash> <kind_state> OP_2DROP    # a pending, vetoed or reserve output
+OP_IF
+    OP_1
+OP_ELSE
+    <limb>
+OP_ENDIF
+</source>
+
+The fourth and fifth lines are alternatives: a script holds one of them, by the kind of the output (see "Kinds of recovery output"). The branch after <code>OP_IF</code> is the owner path, and <code>limb</code> is the governance limb for a recovery or reserve output and the veto limb for a pending or vetoed output. The owner branch is <code>OP_1</code> because its verification is a consensus rule introduced by this suite rather than an existing script operation: the node checks the automatic factor over the release transaction as part of validating the spend. The consensus rule decides what a spend by that branch may do, by the kind of the spent output and the record the transaction carries. No rule accepts classical signatures alone. A profile MAY instead express the branch through an activated post-quantum verification opcode where one exists. Either way the branch selector MUST be canonical, and a spend attempting the owner path without a valid automatic factor over the exact release transaction MUST fail rather than fall through to the governance branch.
+
+The governance limb holds the levels of the control structure as nested branches. A level is satisfied when, for every group the level names, the threshold of that group's classical keys has signed; a signature counts toward its own group alone. With one level of two groups of five keys and threshold 3 each, the limb is byte for byte the script that earlier versions of this draft fixed: <code>OP_3 &lt;R1&gt;…&lt;R5&gt; OP_5 OP_CHECKMULTISIGVERIFY OP_3 &lt;S1&gt;…&lt;S5&gt; OP_5 OP_CHECKMULTISIG</code>. The veto limb is <code>1 &lt;the veto holders' classical keys&gt; &lt;k&gt; OP_CHECKMULTISIG</code>, where <code>k</code> is the number of veto holders.
+
+This is the script the reference implementation builds. <code>record_version</code> is a push of two bytes, little-endian, with the value 2. Each identifier and hash is a push of 32 bytes. <code>kind_state</code> is one push of 119 bytes for a pending output, 124 for a vetoed output and 34 for a reserve output. An implementation that builds another script computes other recovery addresses. Committing the metadata in the P2WSH witness script makes <code>recovery_id</code>, <code>recovery_policy_id</code>, and <code>source_set_hash</code> available when the output is later spent without requiring nodes to retrieve arbitrary historical transaction data.
+
+The exact public keys and script template are fixed by the recovery profile. The full witness script and script hash are instance-specific because they commit to the recovery metadata. Upgraded nodes reconstruct the expected script from the active profile and canonical record fields. A new signer set or template requires a newly activated profile. The keyholders MUST NOT be able to make an arbitrary script recognized merely by signing it.
+
+'''Shape of an entry.''' A protective-redirection transaction MUST have one of two forms (ruling of 10 December 2026). The conditional-spending proposal states the same rule under "Shape of a protective redirection".
+
+# '''One source.''' The transaction has one input and one recovery output. The output holds the input's full value less the fee.
+# '''Several sources.''' The transaction has several inputs and the same number of recovery outputs. The recovery output at position <code>i</code> belongs to the input at position <code>i</code> and holds that input's full value less that input's share of the fee. Each input's value goes whole to its own output, and each recovery output holds the value of one input.
+
+The counts are of outputs that carry value; the record-carrier outputs stand beside them. The shape is fixed because a party who holds a cracked key and no second factor can make this transaction. A coin cut into several recovery outputs would leave each piece worth less than the fee of its release. A recovery output that held two sources would leave neither owner route usable, because each owner route releases an item with one source. With one source in each output, a claimant who proves a source recovers it with that source's factor alone. A spend that carries a second factor is a normal spend, and this rule places no restriction on it.
+
+Both forms are '''built''' in the reference implementation: the first and the second. The second form is built as follows, for an entry of <code>n</code> inputs.
+
+# '''Count and order.''' The transaction has exactly <code>n</code> recovery outputs, in input order: recovery output <code>i</code> is the output of input <code>i</code>.
+# '''Value.''' Output <code>i</code> holds no more than input <code>i</code>, so no value moves from one input into another's output. The reference implementation refuses an entry that breaks the rule with <code>qsave-recovery-entry-value-moved</code>.
+# '''Total fee.''' The total fee is within <code>cap</code>, the smaller of the two fee limits of the whole transaction: <code>maximum_recovery_absolute_fee</code>, and <code>ceil(weight * maximum_recovery_fee_rate / 1000)</code>. In an entry, <code>weight</code> is the weight of the entry transaction alone, whether or not the entry has a paired proof transaction. A release, a veto and a confirmation count the weight of the transaction and of its proof transaction together.
+# '''Fee share.''' Input <code>i</code> pays its value less the value of output <code>i</code>, and that amount is at most <code>cap / n</code>, by integer division. Shares may be unequal below that limit. The limit stops the fee being loaded onto one owner's coin. The reference implementation refuses an entry over it with <code>qsave-recovery-entry-fee-share-exceeded</code>.
+# '''Script.''' The entry record keeps its one encoding. Its <code>source_set_hash</code>, <code>source_classification_hash</code> and <code>recovery_id</code> are those of the whole source set, and its <code>recovery_outputs_hash</code> covers the <code>n</code> recovery outputs. For input <code>i</code> the node derives a per-source record: the same record with <code>source_set_hash</code> and <code>source_classification_hash</code> computed over the descriptor of input <code>i</code> alone, and <code>recovery_id</code> computed from those two values with the same nonce. Recovery output <code>i</code> is the script of that per-source record, so each output's script holds the source-set hash of its one source. For <code>n</code> = 1 the per-source record is the record itself, field for field.
+# '''Cost.''' The entry cost is charged once for each input.
+
+A release item for output <code>i</code> carries the record's nonce and the one descriptor of input <code>i</code>, and the release rules are those of an entry of one source. The limit <code>cap / n</code> is the reference implementation's choice and is '''proposed'''.
+
+Three further rules bind every entry (rulings of 10 December 2026). Each is '''built''' in the reference implementation and is stated here as the code states it. In them a ''factorless input'' is an input of the entry that the factor bundle does not claim (see "Fee-only inputs"); every factorless input has its own recovery output.
+
+'''One script for each transfer.''' In an entry with more than one factorless input, every factorless input MUST spend the same scriptPubKey, compared byte for byte. An entry that breaks the rule is invalid, with the reason <code>qsave-recovery-entry-mixed-scripts</code> in the reference implementation. Fee-only inputs are outside the rule. The rule narrows the second form. Several token protocols assign what a spent coin carried to the first output that is other than <code>OP_RETURN</code>, which in an entry is recovery output 0, whichever input carried it. With one script, recovery output 0 answers to the same owner factor, or to the same claim on evidence, as every other recovery output of the entry. A party who holds a victim's classical key therefore gains nothing by placing a coin of another script first. The rule has no exception: an input of a post-quantum-native path, and an input of any other class, enters recovery in a transfer of its own script (ruling of 10 December 2026). Coins at three addresses make three entries.
+
+'''First-satoshi rule.''' Number the satoshis of the entry's inputs from 0 in input order, and let the outputs take them in output order; what no output takes is the fee. For the <code>k</code>-th factorless input, standing at input index <code>i</code>, let <code>P</code> be the sum of the values of inputs 0 to <code>i</code> − 1, fee-only inputs included, let <code>Q</code> be the sum of the values of outputs 0 to <code>k</code> − 1, and let <code>o</code> be the value of output <code>k</code>, its own recovery output. The entry is valid when
+
+<source>
+P - Q < o
+</source>
+
+holds for every factorless input, and is invalid otherwise, with the reason <code>qsave-recovery-entry-first-satoshi</code>. <code>P</code> − <code>Q</code> is the fee paid by the inputs in front. The first satoshi of the input is number <code>P</code>, and output <code>k</code> takes numbers <code>Q</code> to <code>Q</code> + <code>o</code> − 1, so the rule places each coin's first satoshi in its own recovery output. With no input in front the rule reads <code>o</code> ≥ 1: every recovery output holds at least one satoshi, and a coin's own fee comes from its last satoshis. The node applies the rule after the two fee limits of the whole transaction and before the limit on each input's share, so an entry over a whole-transaction limit keeps the reason <code>qsave-recovery-fee-exceeded</code>. In the reference tests a coin of 1,000 satoshis that pays a fee of 0, 1 or 999 is accepted, and an entry that pays a whole coin as fee is refused.
+
+'''Known limit: a coin of zero value.''' The first-satoshi rule gives every recovery output at least one satoshi, and the value rule gives it at most the value of its own input. No output value meets both for an input of zero value. The reference implementation therefore refuses every entry that spends a factorless coin of zero value, alone or beside other inputs, and such a coin stays in the output it is in. This is a limit of the reference implementation and an open item. This proposal states no rule for a coin of zero value.
+
+'''Pay-to-anchor.''' An entry MUST NOT spend a pay-to-anchor output, whose scriptPubKey is exactly the four bytes <code>51 02 4e 73</code>, at any input position; the reference implementation refuses it with <code>qsave-recovery-entry-anchor-input</code>. Such an output holds no key and is outside the second-factor scope (conditional-spending proposal, "Universal input scope"), so it has no owner for a recovery output to serve, and it is spent in a transaction of its own. The refusal inside an entry is the reference implementation's choice and is '''proposed'''; the ruling states that a pay-to-anchor output is spent with no factor. An entry MUST NOT create a pay-to-anchor output either: every output of an entry is a recovery output, a record carrier or the carrier output of the pair, and any other output is refused with <code>qsave-recovery-forbidden-output</code>.
+
+'''Ruled, not yet implemented: one anchor output on an entry.''' An entry MAY carry one pay-to-anchor output beside its recovery outputs, so that a transfer signed in advance can have its fee raised by a child transaction (ruling of 10 December 2026). The reference implementation refuses such an entry today. The position of the anchor output, its value and how that value counts toward the fee limits are [TBD]. Until the rule is built, the fee of a transfer signed in advance is fixed when it is signed.
+
+'''Mover commitment.''' Consensus reads <code>recovery_nonce</code> as 32 bytes of the entry record and of <code>recovery_id</code>, and the party that makes the entry transaction chooses all of them. That party, the mover, MAY set the nonce to a hash commitment to the mover's own quantum-safe key (ruling of 10 December 2026):
+
+<source>
+recovery_nonce = SHA256("QSAVE/v1/mover" || profile_byte || pk || r)
+</source>
+
+<code>pk</code> is an SLH-DSA-SHA2-128s public key of 32 bytes. <code>profile_byte</code> is the Profile S byte, which is <code>0x03</code> in the reference implementation. <code>r</code> is 32 random bytes, new for each transfer, so two transfers by one mover show unrelated nonces until the mover claims them. A claim consists of the transaction identifier, the output index, the network identifier, <code>pk</code>, <code>r</code>, a 32-byte payee field and an SLH-DSA signature under <code>pk</code>. The signature is pure SLH-DSA with an empty context over <code>AuthorizationMessage(factor_id = "QSAVE/v1/mover-claim", version 1, m)</code>, where
+
+<source>
+m = TaggedHash("QSAVE/v1/mover-claim",
+    network_id(32) || txid(32, wire order) || u32le(output_index) || payee(32))
+</source>
+
+<code>network_id</code> is the first identifier of the entry record. A verifier recomputes the commitment from <code>pk</code> and <code>r</code>, compares it with the nonce of the entry, and verifies the signature. The factor identifier separates a claim from every spend signature and every release signature. The payee field is defined by the party that pays movers. An entry of several sources has one record and one nonce, so every recovery output of that transaction carries the same commitment, and a claim names the output it is for.
+
+The transfer pays the mover nothing, and the fee limits are the same with a commitment as without one. Payment of a mover is outside consensus. The commitment is a wallet convention and changes no consensus rule, no encoding and no hash. It is '''built''' in the reference implementation's test wallet. QD5 suggests the byte <code>0x03</code> and does not assign it, so the profile byte of the commitment is '''proposed'''.
+
+'''Fee-only inputs.''' A protective-redirection transaction MAY include fee-only inputs (ruling of 10 December 2026). A fee-only input carries a valid automatic second factor of its own, pays toward the fee and has no recovery output. A script whose signatures need the input at a position at or above the number of outputs could otherwise neither be spent nor reach recovery. The rule is '''built''' in the reference implementation. The layout below is read from its code and its tests, for a transaction of <code>n</code> inputs of which <code>m</code> are factorless.
+
+# '''Which inputs are fee-only.''' The fee-only inputs are exactly the inputs that the factor bundle in the paired proof transaction claims. Every other input is factorless. The claimed set MUST name inputs in universal scope, MUST hold at least one input and MUST leave at least one input unclaimed, so <code>m</code> is at least 1.
+# '''What authorizes a fee-only input.''' Each claimed input is held to every rule of a normal spend: its original Bitcoin conditions, and a valid automatic second factor over the message of this exact transaction, which binds the transaction identifier. An input whose factor is absent or invalid is factorless, and it then needs its own recovery output or the transaction is invalid.
+# '''Order of inputs.''' The first-satoshi rule above fixes where a fee-only input may stand, because <code>P</code> counts every input. For each factorless input, <code>P</code> − <code>Q</code> MUST be smaller than <code>o</code>: the value of every input in front of it, less the value of the recovery outputs in front of its own, is smaller than its own recovery output. A fee-only input that stands after the last factorless input enters no <code>P</code>. A fee-only input moves no recovery output: recovery output <code>k</code> is the output of the <code>k</code>-th factorless input wherever the fee-only inputs stand. The one-script rule above applies to the factorless inputs alone.
+# '''Outputs.''' The transaction has exactly <code>m</code> recovery outputs, which come first. Recovery output <code>k</code> is the output of the <code>k</code>-th factorless input, in input order. The record-carrier outputs of the entry record follow, in their canonical encoding. The carrier output of the pair is the last output and has value zero. The transaction MUST have no other output. A fee-only input has no recovery output.
+# '''Value.''' Recovery output <code>k</code> holds no more than its own input. All of a fee-only input's value is therefore fee, and none of it reaches a recovery output.
+# '''Fee limits.''' The total fee is within <code>cap</code>, the smaller of the two fee limits of the whole transaction, computed on the weight of the entry transaction alone as in the second form. Those limits are the same with fee-only inputs as without them. Each factorless input pays at most <code>cap / n</code>, by integer division, where <code>n</code> counts every input, the fee-only inputs included. A fee-only input adds weight and so raises the limit by weight; dividing by every input keeps a factorless coin's share from growing with the number of fee-only inputs.
+# '''Record.''' The entry record's source commitments cover every input, the fee-only inputs included. Each recovery output's script is that of the per-source record of its own factorless input, as in the second form. The rule changes no profile field, template, record encoding or hash.
+# '''Carrier.''' The form exists under the paired proof transaction. Under the <code>OP_RETURN</code> carrier a transaction that carries both a factor bundle and an entry record is refused; that refusal is read from the code and has no test.
+# '''Cost.''' The transaction is charged the cost of its claims as a normal spend is, and the entry cost once for each input, against the per-transaction ceiling.
+
+With no fee-only input the transaction is one of the two forms above, unchanged.
+
+'''Reject reasons of an entry.''' The reference implementation refuses an invalid entry with one of the reasons below. The first four come from the rule that decides which kind of transaction this is, and the rest from the entry rules, in the order in which the node first applies them. A fee-only input that fails a rule of a normal spend carries the reason of that rule, <code>qsave-registered-factor-invalid</code> among them.
+
+{| class="wikitable"
+|-
+! Reason
+! The entry is refused when
+|-
+| <code>qsave-recovery-record-missing</code>
+| An input is in second-factor scope, and the transaction carries neither a factor bundle nor an entry record
+|-
+| <code>malformed-qsave-recovery-record</code>
+| The entry record does not decode
+|-
+| <code>qsave-recovery-bundle-invalid</code>
+| A factor bundle stands beside an entry record under the <code>OP_RETURN</code> carrier; or the bundle claims no input, or claims every input so that no input is factorless
+|-
+| <code>qsave-claim-extra</code>
+| A claim of the bundle names an input index at or above the number of inputs, or an input outside second-factor scope
+|-
+| <code>qsave-unknown-profile-value</code>
+| An identifier or hash of the entry record differs from the value of the active profile
+|-
+| <code>qsave-recovery-entry-anchor-input</code>
+| An input spends a pay-to-anchor output
+|-
+| <code>qsave-recovery-record-binding-mismatch</code>
+| The record's <code>source_set_hash</code>, <code>source_classification_hash</code> or <code>recovery_outputs_hash</code> differs from the value the node computes from the transaction
+|-
+| <code>qsave-recovery-id-mismatch</code>
+| The record's <code>recovery_id</code> differs from the value the node computes
+|-
+| <code>qsave-recovery-entry-mixed-scripts</code>
+| Two factorless inputs spend different scriptPubKeys
+|-
+| <code>qsave-recovery-forbidden-output</code>
+| An output is other than a recovery output of this entry, a record carrier of value zero, or the carrier output of the pair
+|-
+| <code>qsave-recovery-output-unrecognized</code>
+| The transaction has no recovery output
+|-
+| <code>qsave-recovery-entry-output-count</code>
+| The number of recovery outputs differs from the number of factorless inputs
+|-
+| <code>qsave-recovery-entry-output-order</code>
+| Recovery output <code>k</code> is other than the output of the <code>k</code>-th factorless input
+|-
+| <code>qsave-carrier-layout-noncanonical</code>
+| The record carriers are other than the one canonical encoding of the entry record, placed as the final outputs, with the carrier output of the pair after them where the entry has one
+|-
+| <code>qsave-recovery-entry-value-moved</code>
+| In an entry of several inputs, a recovery output holds more than its own input
+|-
+| <code>qsave-recovery-fee-exceeded</code>
+| The total fee is above <code>maximum_recovery_absolute_fee</code> or above the limit by weight
+|-
+| <code>qsave-recovery-entry-first-satoshi</code>
+| The first-satoshi rule fails for a factorless input
+|-
+| <code>qsave-recovery-entry-fee-share-exceeded</code>
+| In an entry of several inputs, a factorless input pays more than <code>cap / n</code>
+|}
+
+'''What the tests show.''' The unit suite <code>qsave_fee_only_recovery_tests</code> and the functional test <code>feature_qsave_fee_only_recovery.py</code> are in the reference implementation. A stand-in lock of the StarkWare QSB shape, whose signatures need the input at a position at or above the number of outputs, was refused in a transfer of its own and behind three fee-only inputs. Behind four fee-only inputs it was accepted in a block by a node on the regression-test chain, with SLH-DSA-SHA2-128s factors of the registered route, and the node named input 4 as the one source of the recovery output. Four is the smallest count for that lock: its recovery output, the two carrier outputs of a 482-byte entry record and the carrier output of the pair make four outputs. Since the one-script rule, a coin of another script beside the lock is refused, and the lock enters behind the same four inputs alone; two coins at the lock's own script enter together. Since the first-satoshi rule, the four fee-only inputs in front together hold less than the lock's recovery output: behind four coins of 600 satoshis a lock whose recovery output is 9,700 satoshis is accepted and one whose recovery output is 2,400 is refused.
+
+'''Source descriptor of a bare script.''' Two limits remained that the ruling on fee-only inputs did not reach. Both are ruled and '''built''' (ruling of 10 December 2026). The first is the descriptor of a bare script that matches no template. Its scriptPubKey is the whole lock, as for P2PK, P2PKH and bare multisignature, so its source descriptor has the marker path: the executed-path kind is the marker and the executed path is empty. The scriptSig is outside the descriptor. The entry record commits to the descriptor and stands in the outputs, so a signature in the scriptSig that signs the outputs can now be made. The scriptSig stays bound: it is inside the entry's transaction identifier, the recovery output is named by that identifier, and every release binds the outpoint it spends. An input of this class that carries a witness cannot be valid under Bitcoin's script rules, and its descriptor keeps the opaque form, as does every witness program the node does not know, whose witness is outside the transaction identifier. The change alters the source-set hash, the recovery identifier and the recovery script of an input that spends a bare non-standard script, and nothing else. The second limit, the size of a release record, is closed by the witness form stated under "Where the authorizations travel".
+
+'''What was run for the two fixes.''' Through a node, under the paired carrier, with a pool of two groups at 2 of 3 and three veto holders, each of the following entered recovery and was released by the pool route, with the release completed after the delay and the destination paid: a bare script of 9,987 bytes whose scriptSig is a <code>SIGHASH_ALL</code> signature; a generated lock of the QSB shape, 9,923 bytes, behind four fee-only inputs; the mined StarkWare QSB script with three of its 9,923 bytes changed, behind four fee-only inputs; P2WSH scripts of 2,700 and 3,500 bytes; and a Taproot script path with a leaf of 3,400 bytes. The three changed bytes of the mined script replace the three <code>OP_CHECKSIGVERIFY</code> that check a hash-to-signature puzzle with <code>OP_2DROP</code>; each puzzle needs a search of about 2^46 for a new spending transaction, and nobody has made that search for a transfer to recovery. The legacy Espresso form and the Fireblocks form were not run as their own scripts; the bare-script case above has their shape, a bare script spent with an owner signature in the scriptSig.
+
+'''Not built''' for this form: a post-quantum-native or provably unspendable input as a fee-only input; a command of the test wallet that builds the form; and a test under the <code>OP_RETURN</code> carrier.
+
+The subsections below follow the rulings of 5, 8 and 9 December 2026 on the control of the recovery pool, and the reference implementation of those rules. They apply to the governance path. The owner path needs no keyholder, has no delay under these rules and cannot be vetoed.
+
+====Control structure as profile data====
+
+The control structure is part of the recovery profile and enters the recovery profile hash. It holds:
+
+* the Profile S entry under which every keyholder and veto holder signs: the parameter set, the authority-profile byte, the factor identifier and version, the key and signature lengths and the verification cost. The parameter set is SLH-DSA-SHA2-128s, the parameter set of QD5 Profile S;
+* the groups, each a threshold and its keyholders;
+* the levels, each a list of groups that MUST all sign at their thresholds and a delay in blocks. The levels are alternatives, and a release names one;
+* the veto holders;
+* the confirmation period of a veto; and
+* the rate limit and its window, where the profile has one.
+
+A keyholder or a veto holder is named by a compressed classical public key and by the authority hash <code>TH("QD4/v1/authority", profile byte, Profile S public key)</code> of the registered route. Each keyholder and veto holder holds a seed and signs with the ordinary second factor: a QD5 Profile S signature, checked by the same verifier as a registered owner's. The keys are fixed by the activated profile before any coin enters the pool, so the end of advance registration that applies to owners does not arise for them. Consensus cannot check that a Profile S key was derived from a seed.
+
+A node MUST refuse to load a control structure that has no group or no level; a level that names no group, names an unknown group, or repeats another level; a threshold of zero or above its group's size; a classical key or a Profile S key hash that appears in two seats anywhere, so that one person sits in two groups or a keyholder is also a veto holder; a level with no delay while the structure has veto holders, because such a level would bypass the veto; a confirmed veto with fewer than two veto holders, because the holder who vetoed cannot confirm its own veto; or a confirmation period of zero.
+
+The number of groups, each threshold, the levels and their delays, the number of veto holders and their keys are profile values. Each is '''TBD''' and waits for the pool-control decision. The design under review has two levels: a primary group that signs with a short delay, and a backup group that signs with a long delay, each at a threshold of [2 of 3 / 3 of 5]. The reference implementation admits 1 to 8 groups of 1 to 16 keyholders, 1 to 8 levels and 0 to 16 veto holders. The reference test profiles use one level of two groups of five keys at a threshold of three each, with no delay and no veto holder. Their keys are test keys that anyone can derive. A deployment profile MUST name keys that the keyholders alone hold.
+
+====Kinds of recovery output====
+
+Four kinds of output share one template. A state push before the branch tells them apart.
+
+{| class="wikitable"
+|-
+! Kind
+! State it commits
+! Limb after <code>OP_ELSE</code>
+! Leaves by
+|-
+| Recovery
+| none
+| the governance limb
+| the owner's release; a release on evidence
+|-
+| Reserve
+| the evidence class and the claim hash it was retained under
+| the governance limb
+| the owner's release; a finality certificate
+|-
+| Pending
+| the level, the output it came from, the destination script hash, the destination amount, the reserve amount and class, the claim hash, and a two-byte field of excluded veto holders, which MUST be zero under a deployment profile
+| the veto limb
+| completion; a veto; the owner's release
+|-
+| Vetoed
+| the pending output's state, the height of the pending output, the veto holder who vetoed
+| the veto limb
+| a confirmation; completion after the lapse; the owner's release
+|}
+
+Every output of these kinds is an output of the same recovery instance: it carries the same <code>recovery_id</code> and source-set hash.
+
+In the reference implementation the state push of a pending output begins with the byte <code>01</code>, that of a vetoed output with <code>02</code> and that of a reserve output with <code>03</code>. A release that pays a destination list (see "Release to several claimants") makes a pending output whose state push begins <code>04</code>, and a veto of it makes a vetoed output whose state push begins <code>05</code>. The fields and their lengths are those of <code>01</code> and <code>02</code>: the destination script hash is then the destination-list hash, and the destination amount is the sum the destinations receive. The four earlier forms are unchanged byte for byte. A node built before the forms <code>04</code> and <code>05</code> were added does not recognise such an output as a recovery output, so nodes of the two builds MUST NOT share a network.
+
+'''Owner release of a pending output.''' An owner with a valid automatic factor for the source MAY spend a pending or a vetoed output at any height before its completion, by the rules of a rapid owner release (ruling of 10 December 2026). The pending release is then cancelled: its completion has no output left to spend. A deployment profile MUST require this rule. The rule is '''built'''. The reference implementation holds it as a switch in the control structure, <code>owner_beats_pending</code>. A shipping profile of the reference implementation refuses a control structure with the switch off, at load and at startup, and its default control structure has the switch on. The switch is a byte of the pool control encoding, so the pool control hash, the recovery profile hash and the deployment profile hash of those profiles depend on it. Once a pending release has completed, the destination keeps what the completion paid it, and the owner releases with the factor any reserve part that is still a held output.
+
+====Release on evidence====
+
+A release on evidence spends one recovery output. Its other inputs, if it has any, are fee-only inputs under "Fee-only inputs in a release". A reserve disposition spends one reserve output under a finality certificate and is authorized by the same rules. Each carries two records: a certificate, which states the level, the evidence class, the claim hash, the amounts and the destination script; and an authorization, which holds the Profile S public keys and signatures.
+
+# The witness MUST hold exactly the classical signatures that the certificate's level requires.
+# A node MUST determine which keyholders signed from the classical signatures themselves, by the walk that <code>OP_CHECKMULTISIG</code> uses, run with the node's own signature checker. The spender does not state it.
+# The authorization MUST hold one Profile S signature from each of exactly those keyholders, under a key whose authority hash the profile names in that seat, over the certificate hash. A signature from anyone else, a second signature from one keyholder, or a missing signature makes the transaction invalid.
+# The certificate hash binds the recovery profile hash, the spent output and its kind, every field of the certificate, the amount of the first output, the reserve output and the exact-transaction digest. The Profile S signatures are made first, over the certificate hash. The classical signatures are made last and MUST use <code>SIGHASH_ALL</code>.
+# The release MUST NOT be mined before the recovery output's creation height plus the challenge period of the certificate's evidence class.
+# At a level with no delay the release pays the destination and a reserve output with the retained amount.
+# At a level with a delay the release MUST pay exactly one pending output, which holds the claimant's part and the reserve and commits to the level, the destination script, the destination amount, the reserve amount and its class, and the claim hash. It MUST NOT pay the destination, and the pending output MUST name the level whose signatures the release carries.
+# The fee MUST satisfy both recovery fee limits, counted over the release and its proof transaction.
+
+'''Completion.''' From the pending output's creation height plus the level's delay, any party MAY complete the release. The completing transaction pays exactly the committed destination script and amount, or the committed destination list in its order, creates a reserve output with exactly the committed reserve, and carries no record and no signature. Its fee is what the keyholders left, and the party that completes cannot choose it. A claimant on the evidence route has no second factor, which is why completion needs none.
+
+'''No override.''' No transaction lets keyholders act on a pending or vetoed output. A claim certificate that spends one is invalid.
+
+'''Release to several claimants.''' A release on evidence MAY divide one recovery output between 2 to 8 claimants (ruling of 10 December 2026). It is '''built''' in the reference implementation. Two Lightning channel partners who claim one channel's recovery output are the first case.
+
+# A release to one destination carries a claim certificate of version 3. A release to several carries a certificate of version 4, which holds a destination list in place of the one destination: a count of 2 to 8, then for each destination its amount, its script and, for a P2WSH destination, the disclosed witness script. A version 4 list of one destination does not decode, so each release has one encoding.
+# Every destination MUST receive more than zero. No two destinations hold the same script. The amounts MUST add up to the certificate's <code>destination_amount</code> exactly. Each destination is held to the destination-shape rule of a single destination.
+# No rule divides or rounds. Each amount is the keyholders' own figure, and the fee is what is left: the value of the spent output equals the destinations, the reserve and the fee.
+# At a level with no delay the release pays each destination its amount, in the order of the list, then the reserve output.
+# At a level with a delay the release pays one pending output, as a release to one destination does. Its state commits the destination-list hash in place of the hash of one script, and the sum in place of one amount. The completion pays the list in order, then the reserve.
+# The destination-list hash is <code>TaggedHash("PQRECOVERY/destination-list/v1", count(1) || for every destination but the last: amount(8, little-endian) || script_length(4, little-endian) || script; for the last: script_length || script)</code>. The last amount is left out because it is the sum less the others.
+# The keyholders sign what they sign for one destination: the certificate hash, under the tag <code>PQRECOVERY/claim-certificate/v3</code>, over the binding of the encoded certificate. The version field is in the signed bytes, so a version 3 certificate and a version 4 certificate never share a signature.
+# A confirmed veto returns the whole coin to the output it came from, and no claimant is paid. The fee of a veto that lapses comes out of the last-listed destination's amount, and the other destinations receive their figures in full. At a level with a delay, under the confirmed veto, the last-listed destination MUST therefore be given more than <code>maximum_recovery_absolute_fee</code>; a certificate that gives it less or the same is refused when the release is made.
+# The owner's release of a pending output and of a vetoed output applies to a list output as to any other, and the rate limit counts the value that leaves the pool, whoever it is divided between. A finality certificate MAY carry a list.
+
+The bounds 2 and 8 are constants of the reference implementation and enter no profile hash. The count is ruled. Two choices of the build under it are '''proposed''': the last-listed destination bears the fee of a lapsed veto, and versions 3 and 4 both stay. In a run through a node a recovery output of 99,998,000 satoshis paid two claimants 53,994,120 and 35,996,080 satoshis, held a reserve of 9,999,800 and paid fees of 7,600 and 400. What evidence the keyholders accept for the division is outside consensus.
+
+'''Fee-only inputs in a release.''' A release from recovery, by the owner on either route or by the pool, MAY include inputs that each carry their own valid second factor and pay the fee (ruling of 10 December 2026). The rule is '''built''', under the paired proof transaction. It lets a recovery output as small as one satoshi leave recovery whole.
+
+# The recovery inputs are inputs 0 to <code>r</code> − 1. The fee-only inputs follow them. A recovery input that stands after another input makes the transaction invalid.
+# The fee-only inputs are exactly the inputs that a factor bundle in the paired proof transaction claims. The bundle MUST claim every input after the recovery inputs, and it MUST claim those inputs alone. Each claimed input MUST be in second-factor scope: a post-quantum-native input and a pay-to-anchor input are refused in this place, with <code>qsave-claim-extra</code>. Each is held to every rule of a normal spend, with a factor over the message of this exact transaction.
+# A fee-only input has no output. Every destination is paid from its own recovery input and no more, so all of a fee-only input's value is fee.
+# What the recovery inputs pay as fee is within both recovery fee limits, as before. The fee of the whole transaction, with the full value of the fee-only inputs, is within the same two limits.
+# The exact-transaction digest covers every input with the output it spends, the fee-only inputs included. The owner's factor and the keyholders' Profile S signatures therefore sign which inputs pay the fee, and each fee-only input's own factor signs the transaction identifier.
+# In the witness of the proof transaction the record items come first, at most three of them, and the items of the factor bundle follow in their one canonical chunk form, numbered from 0. The node tells the two kinds of item apart by their first bytes. A record item begins with the 16 bytes of the recovery magic. A chunk item begins with the byte <code>0x10</code>, the length of its magic field, and then the spend magic. A profile whose recovery magic is the byte <code>0x10</code> followed by the first 15 bytes of the spend magic is refused this form, with <code>qsave-unknown-profile-value</code>.
+# A veto, a confirmation and a completion take no bundle.
+
+A release with no fee-only input has the bytes and the digest it had before the rule. A release with a fee-only input still needs the owner's factor or the keyholders' signatures. Under the <code>OP_RETURN</code> carrier a release with an extra input is refused. In the reference implementation a refused release of this form carries <code>malformed-qsave-release-witness</code>, <code>qsave-claim-extra</code>, <code>qsave-recovery-fee-exceeded</code>, <code>qsave-registered-factor-invalid</code>, <code>qsave-release-proof-invalid</code> or <code>qsave-claim-pq-quorum-missing</code>. Through a node, an owner released a recovery output of one satoshi with a fee-only input of 30,000 satoshis and the destination received the satoshi; the pool released an output of two satoshis with a fee-only input, and the completion paid the claimant one satoshi and the reserve one.
+
+'''Ruled, not yet implemented: a recovery output under two satoshis.''' In a release on evidence of a recovery output under two satoshis, the first satoshi goes to the destination and the reserve takes nothing (ruling of 10 December 2026). The reference implementation does otherwise today: where the provisional share of a small output rounds down to zero, a valid release pays the destination zero and the reserve the whole output, so the first satoshi goes to the reserve. In the reference test policy that affects an output below 2 satoshis at evidence classes 2 and 3 and below 4 at class 1.
+
+'''Ruled, not yet implemented: a dividing output.''' A release MAY carry one data output, so that a release to several claimants can divide Runes between them (ruling of 10 December 2026). The design is one zero-value <code>OP_RETURN</code> output outside the namespaces of this suite, placed directly after the destinations and before the record carriers, and counted among the outputs that the owner's factor or the certificate signs. How a level with a delay commits to that output through its pending output is [TBD]. An entry has no such output: the classical key alone signs an entry, and a data field there would let its holder direct a token. Until the rule is built, every Rune on a released coin goes to the first-listed destination.
+
+====Veto====
+
+The profile names several veto holders. Before a pending output's release becomes final, any one veto holder MAY veto it.
+
+# A veto is signed twice by one veto holder: a classical signature that satisfies the veto limb, and a Profile S signature over a veto message that binds the recovery profile hash, the holder and the exact transaction. A node MUST check that the classical signature is that same holder's.
+# One veto transaction MAY return several pending outputs under one Profile S signature.
+# A first veto pays a vetoed output. The vetoed output commits the pending output's fields with the destination amount reduced by the fee the veto took, the height at which the pending output was mined, and the holder who vetoed. A veto whose fee is larger than the destination amount is invalid. A pending output that has not been mined cannot be vetoed.
+# A different veto holder MAY confirm the veto before it lapses, signing as a veto is signed. A confirmation pays the coin back to the output it was released from, byte for byte: the recovery or reserve output of the same instance, with its value less the fees of the veto and the confirmation. Each output of a confirmation MUST be that output and nothing else. The holder who vetoed MUST NOT confirm its own veto.
+# A veto that nobody confirms lapses at the later of two heights: the pending output's height plus the level's delay, and the veto's height plus the confirmation period. A lapsed veto can never make a release final earlier than an unvetoed one would be. From the lapse any party MAY complete the release, as from a pending output, and a confirmation at or after the lapse is invalid. A vetoed output cannot be vetoed again by a first veto.
+# A veto and a confirmation MUST satisfy both recovery fee limits. A veto holder can return a coin to recovery and can do nothing else with it.
+
+The reference implementation keeps other veto settings and a removal record for its test profile <code>regtest-recovery-v01</code>. A deployment profile MUST use the confirmed veto of this section.
+
+The confirmation period is a profile value. It is '''TBD''' and waits for the pool-control values. In the reference implementation the claimant bears the fee of a lapsed veto, through the reduced destination amount; the reserve and a fee input from outside the pool are the alternatives, and the choice is '''TBD'''.
+
+====Spends that carry no authorization====
+
+A spend of a recovery, reserve, pending or vetoed output that carries classical signatures and no Profile S authorization is invalid. The coin stays in the output it is in, and that output's creation height, from which every period is counted, does not change. A recovered classical key therefore cannot take a coin out of recovery.
+
+From <code>optional_height</code> a spend of an output of any of these kinds MUST be one of the following: an owner's release with its release record; a release on evidence or a reserve disposition with its certificate; a veto or a confirmation with its veto record; or a completion of the committed form. The rules of this section that check each of these apply from the same height. Any other spend is invalid. A node recognises such an input by its form: the spent output is a version 0 witness program of 32 bytes, and the last item of the input's witness parses as a recovery script of the active profile. The conditional-spending proposal states the Optional stage.
+
+====Rate limit====
+
+A profile MAY set a rate limit. In any <code>rate_window_blocks</code> consecutive blocks the value that leaves the pool by the keyholders' releases MUST NOT exceed <code>rate_limit_sats</code>. Value is counted where it leaves the pool: at a release at a level with no delay, and at the completion of a release at a level with a delay. A release at a level with a delay whose claimant amount alone exceeds <code>rate_limit_sats</code> is invalid when it is made, because its completion could never be mined. A vetoed release is not counted. The owner's release is never counted and never limited. A transaction is checked against the window as it stands before it, and a block is checked as a whole; a block over the limit is invalid. A node keeps the value released at each height as consensus state, written and undone with the block. Whether a deployment has a rate limit, and its value and window, are '''TBD'''.
+
+====Where the authorizations travel====
+
+The Profile S signatures of a release, a veto or a confirmation, and an owner's release factor, are carried as witness data in the proof transaction of the conditional-spending proposal. The witness of the proof transaction's one input holds one item for each record, each item <code>recovery_magic || kind || payload</code>, with the kinds in strictly ascending order, none twice and at most three. The kind byte is 1 for an entry record, 2 for a release record, 3 for a claim certificate or a finality certificate, 5 for the Profile S authorization of a pool action, 6 for a veto record, 7 for a removal record and 8 for an owner's release factor; the value 4 is reserved. Under the paired proof transaction kinds 5, 7 and 8 always travel in the witness, and kinds 2 and 3 travel there above 3,200 bytes. A kind that travels this way MUST NOT appear in an output. A release whose factor travels this way leaves the artifact of its release record empty, and a release record with both filled is invalid. The veto record and the entry record travel in record-carrier outputs, in the one canonical encoding stated under "Exact-transaction digest". So do a release record and a claim certificate of at most 3,200 bytes.
+
+'''A large release record travels in the witness.''' A release record and a claim certificate each hold the whole source descriptor, and eight record-carrier outputs of 400 bytes hold at most 3,200 bytes. Under the paired proof transaction the size of the record decides where it travels (ruling of 10 December 2026; '''built''').
+
+# A release record, or a claim certificate, finality certificates included, whose payload is at most 3,200 bytes MUST travel in the record-carrier outputs. One whose payload is larger MUST travel in the witness of the proof transaction. The sender has no choice, so a release has one encoding, and every release that was valid before the rule is unchanged byte for byte.
+# In the witness the record is one item, <code>recovery_magic(16) || kind(1) || payload</code>, placed by its kind in the ascending order above. The transaction then has no record-carrier output for it: its plain outputs and the carrier output of the pair.
+# A witness-carried release record or claim certificate MUST be at most 200,000 bytes. A larger one, and a record of 3,200 bytes or fewer offered in the witness, are each invalid; the reference implementation refuses them with <code>qsave-pair-witness-noncanonical</code>. A record of one kind present both in the outputs and in the witness is invalid, and the reference implementation refuses it with <code>malformed-qsave-recovery-record</code>.
+# A witness-carried record MUST equal the encoding of what it decodes to, and a witness-carried release record MUST hold an empty artifact, so the record has one form. The reference implementation refuses another form with <code>malformed-qsave-recovery-record</code>.
+# One unit of cost is charged for each byte of a witness-carried record, in addition to the row of the release.
+
+The limit of 200,000 bytes is a constant of the reference implementation and enters no profile hash. The descriptor decoder admits a scriptPubKey of 10,000 bytes and an executed script of 100,000 bytes, so one source descriptor is at most 110,060 bytes, 60 bytes of fixed fields and lengths and the two scripts, and a certificate adds at most eight destinations with a disclosed script of 10,000 bytes each; every record of one source that decodes is under the limit. The bytes are witness data of a transaction in the block, so the block weight limit counts each one, and the recovery fee-rate limit is computed over the release and its proof transaction together. No profile, template, record encoding, message, digest or certificate hash changes. Under the <code>OP_RETURN</code> carrier there is no witness form, and a source whose release record exceeds 3,200 bytes has no release route there.
+
+The record binding inside the exact-transaction digest is the same whether the record is in the outputs or in the witness, so the owner's factor and the keyholders' Profile S signatures cover a witness-carried record as they cover one in the outputs. Two things differ. The record's bytes are outside the release's transaction identifier. And the keyholders' classical signatures, which use <code>SIGHASH_ALL</code>, cover the transaction and leave out a witness-carried certificate; the Profile S signatures cover it, and no release is valid without them. In the reference tests each of the 10,113 one-bit changes of a witness-carried version 3 certificate is refused, and so is each of the 10,034 one-bit changes of a witness-carried release record on the owner route. A stripped record, a byte after it, a second copy and the record of another output are each refused. A pool release with a 10,113-byte certificate in the witness cost 21,901 units, against 11,788 for one whose certificate is in the outputs.
+
+'''Known limit: an executed path above 100,000 bytes.''' A release record and a claim certificate each carry the source descriptor of the coin they release. When the reference implementation decodes one, it admits a descriptor whose executed path is at most 100,000 bytes. When it checks an entry, it builds the descriptor from the spent input and applies no bound to the executed path. A coin whose executed path is larger can therefore enter recovery, and the reference implementation then decodes no record that releases it, on the owner path or on evidence. Two kinds of input can pass the bound: a Taproot script path, whose executed path is the leaf, and a witness program the node does not know, whose executed path is the scriptSig and the whole witness. A P2WSH script and a bare script are at most 10,000 bytes. This is a limit of the reference implementation and an open item; it is no rule of this proposal. '''Ruled, not yet implemented:''' the release record limit is raised so that any Taproot leaf that fits in a block can enter recovery and leave again (ruling of 10 December 2026). The new limits are [TBD]. They MUST be fixed before activation, because raising a bound after activation would be a hard fork. Whether the reference implementation refuses such an entry until then is an open build item.
+
+Both recovery fee limits count the pool transaction and its proof transaction together, because the pool transaction pays for both.
+
+====Values that are open====
+
+The following are not ruled. Each is '''TBD'''.
+
+* The values of the control structure, the confirmation period and the rate limit, above.
+* The rule for a captured keyholder group, and where the fees of a pool transaction come from. Each pool transaction spends pool outputs alone, so its fee comes out of the coin. The options for both are deferred.
+* The values of a change of the pool's keyholders that the ruling leaves open, stated under "Change of the pool's keyholders". The reference implementation has one profile, and an output that names another is invalid.
+
+'''BIP 360 destinations.''' A release MAY pay to a BIP 360 output once that output type exists on the network and the post-quantum-native registry lists it, and a later recovery profile MAY place the pool's own control keys under it.
+
+====Change of the pool's keyholders (ruled, not yet implemented)====
+
+This subsection states a ruled mechanism that the reference implementation does not have (rulings of 10 December 2026). Nothing in it is current behaviour. The reference loader refuses a profile that turns a change mechanism on, and the control structure's hash is inside the recovery profile hash, so a network that allows changes names the mechanism in its profile from the start. The design is '''proposed'''; the encodings, the tags and the script forms are [TBD].
+
+'''What is ruled.'''
+
+# The pool's own groups sign a change, each at its threshold, with their quantum-safe keys. Every group signs.
+# A change alters names: the members of groups and the veto holders. Thresholds never fall. Every other field of the control structure is carried over, and no change removes the owner's release of a pending output or the confirmed veto.
+# A change takes effect after a wait of twice the longest release delay.
+# Veto holders can stop a change as they can a release: any one pauses it, and the veto stands when a second holder confirms it. The confirmation period for a veto of a change equals that of a release.
+# A change never leaves fewer veto holders than the network launched with, and more than half of the veto holders in force remain after each change. Removed veto holders keep no veto after the change.
+# No new change is proposed for one full change wait after a change takes effect, or after a veto of a change is confirmed.
+# A change MAY move coins already in recovery to the new keyholders. A move keeps the coin's value, and its fee comes from separate fee inputs. A moved coin keeps its entry height, so its waiting periods keep running.
+# Releases under way when a change takes effect finish under the rules they were made under.
+
+'''The design, as proposed.''' The node keeps an ordered list of control structures as consensus state, written with the coins and undone on a reorganization; entry 0 is the profile's. A change is proposed by a transaction that spends a ticket output, which anyone funds and whose script holds every group's classical threshold check, and that carries a change record and the groups' SLH-DSA signatures in the witness of the proof transaction. The signed message holds the network and activation identifiers, a sequence number, the hash of the control in force, the hash of the new control structure and the exact-transaction digest. The proposal makes a pending-change output that veto holders can veto. After the wait any party completes it, and the new control governs from the next block. From then a release on evidence of an output made under an earlier control is refused, and any party MAY move such an output to the same recovery form under the control in force: the node rebuilds the one valid output script, so a move needs no signature and has one possible destination. A move holds one held coin as its first input, with fee inputs behind it. The owner's release works on every output under every control in the list. An entry MAY pay the recovery script of the control in force or of any earlier control, so that a transfer signed in advance stays valid after a change. The running total of the rate limit is kept across changes.
+
+'''Open.''' The largest control structure a proposal may carry, in bytes, is [TBD]. How a snapshot of the unspent outputs carries the list is [TBD].
+
+'''What a change leaves as it is.''' Where every group is captured at its threshold and fewer than two honest veto holders act in time, every held coin whose owner has no second factor can be taken by ordinary releases. A change is slower than that route. Coins whose owner holds a second factor are outside this risk.
+
+===Entry transaction===
+
+A protective-redirection transaction MUST:
+
+# satisfy every original input script;
+# carry the same universal classification result obtained under the active conditional profile;
+# obey the recovery-only destination and fee rules;
+# have one of the two forms stated under "Shape of an entry", with one recovery output of an active recovery profile for each source, or the form stated under "Fee-only inputs", with one recovery output for each factorless source;
+# satisfy the one-script rule, the first-satoshi rule and the pay-to-anchor rule stated under "Shape of an entry"; and
+# carry one canonical recovery record.
+
+The logical recovery record is:
+
+<source>
+recovery_record_version
+network_id
+activation_id
+conditional_profile_hash
+automatic_factor_registry_hash
+post_quantum_native_registry_hash
+recovery_profile_id
+recovery_profile_hash
+recovery_policy_id
+recovery_nonce
+recovery_id
+source_set_hash
+source_item_allocation_hash
+source_classification_hash
+recovery_outputs_hash
+optional_watermark_assessment_hash
+record_hash
+</source>
+
+The byte serialization and magic value are '''TBD'''. In the reference implementation the recovery magic is the first 16 bytes of <code>TaggedHash("QSAVE/recovery/magic/v1", network_id || activation_id || recovery_profile_id)</code>; it is '''proposed'''. The record MUST be domain-separated and MUST bind the complete ordered set of source outpoints, amounts, scriptPubKeys, executed paths and conditional classifications and the complete ordered set of recovery output indexes, values, and scripts. <code>source_item_allocation_hash</code> commits to the ordered source-to-item mapping, the amount for each source, and each source's share of the fee. Under the first form of an entry there is one source and one item, and the field commits that one pair. The reference implementation's record has no such field, and the second form is built without it: the node checks each source's share of the fee against the transaction, and each recovery output's script names its one source. <code>source_classification_hash</code> commits to the result for every input, including the input or inputs that triggered recovery. <code>record_hash</code> is computed over every preceding record field and is not included in its own preimage.
+
+<code>recovery_id</code> MUST be unique to the entry transaction and derived without circular dependence on the recovery output script:
+
+<source>
+recovery_id = TaggedHash("PQRECOVERY/recovery-id/v1",
+    network_id || activation_id || recovery_profile_id ||
+    recovery_policy_id || conditional_profile_hash ||
+    source_set_hash || source_classification_hash || recovery_nonce)
+</source>
+
+The recovery output scripts are then constructed with that identifier, after which <code>recovery_outputs_hash</code> and <code>record_hash</code> are computed. A claim or release referring to another recovery identifier MUST fail.
+
+The entry record travels in record-carrier outputs, in the one canonical encoding stated under "Exact-transaction digest". They are the final outputs of the entry transaction, except in an entry with fee-only inputs, where the carrier output of the pair follows them and is the last output.
+
+====Recovery address====
+
+There is no fixed pool address and no per-source address that a node stores. A wallet computes the recovery address of each redirection from the recovery profile and from the coins it spends:
+
+# it lists its inputs as source descriptors, each the outpoint, amount, scriptPubKey, script class and executed path, and computes <code>source_set_hash</code> and <code>source_classification_hash</code>;
+# it chooses a 32-byte <code>recovery_nonce</code>;
+# it computes <code>recovery_id</code> as above;
+# it builds the witness script from the template under "Recovery control structure": the metadata, then the owner branch and the governance limb that the control structure fixes, with every keyholder's classical key and every threshold, level by level. The recovery address is the P2WSH of that script; and
+# it carries the entry record in the final outputs.
+
+A node rebuilds the script from the record and compares it byte for byte. The address is therefore different for every set of inputs and every nonce, and the same for everyone given those.
+
+The whole recovery profile MUST be published before activation: the identifiers and hashes the entry record repeats, the recovery magic, the fee limits and the canonical encoding of the control structure. Every keyholder's classical key is in the script, so a wallet that holds the profile's hash and lacks its contents cannot build the address. The deployment pins the profile's hash.
+
+A release, on either path, states the nonce and the source descriptors, and a node recomputes <code>recovery_id</code> from them and compares it with the spent script. A wallet MUST therefore keep the nonce and the source descriptors, or be able to recompute them. The entry record holding the nonce travels in outputs that never enter the set of unspent outputs, so a pruned node cannot supply it. A wallet MAY derive the nonce from its seed and the source-set hash, so that it never has to store it; that derivation is a wallet convention and is outside consensus. A claimant on the evidence route supplies the entry record, or the identifier of the entry transaction, with the claim.
+
+The actual entry height is the block height at which the recovery output is confirmed. It is consensus context derived from the UTXO and MUST NOT be guessed or serialized as though the transaction author knew its future confirmation height. All relative policy delays are measured from that confirmed height. For a recovery output that is still in the mempool, a node uses the height of the block being assembled or validated in place of the confirmed height.
+
+===Recovery profile recognition===
+
+An output is recognized at entry only when:
+
+* its scriptPubKey equals the P2WSH hash of the witness script canonically reconstructed from the record and active <code>recovery_profile_id</code>;
+* the reconstructed script contains the exact classical keys, thresholds and levels of the control structure pinned by the profile;
+* the profile hash equals the value pinned by the active consensus deployment;
+* the recovery record binds that output and its amount; and
+* every entry rule succeeds.
+
+Matching the threshold count or script template is not enough. This rule prevents an attacker from supplying ten attacker-controlled keys.
+
+When the output is spent, upgraded nodes parse the revealed witness script, verify the same canonical instance template and pinned keys, extract the committed recovery metadata, and require the transaction's canonical release or finality record. This validation uses the spent output, its creation height retained in the UTXO entry, the current transaction, and active consensus parameters; it MUST NOT depend on an optional historical transaction index.
+
+A rapid-release witness MUST provide the canonical source descriptors and classification vector needed to recompute <code>source_set_hash</code>, <code>source_classification_hash</code>, and <code>recovery_id</code>. The descriptors include each original outpoint, amount, scriptPubKey and executed path. The automatic factors are verified against those descriptors. This makes the witness larger, but allows every node to verify ownership continuity from current transaction data and the commitments in the spent recovery output without retrieving the entry transaction from an optional index.
+
+A release authorized by a registration reads the record from the node's registration index, which the conditional-spending proposal defines as consensus state kept by every validating node, pruned nodes included.
+
+===Claim package===
+
+A claimant submits a canonical claim package outside the Bitcoin transaction:
+
+<source>
+claim_version
+recovery_id
+claimed_source_outpoints
+claim_mode
+claimant_destination_script_hash
+watermark_assessment
+evidence_merkle_root
+requested_evidence_class
+bond_or_recourse_commitment
+claim_nonce
+claim_hash
+</source>
+
+Private evidence is not placed on Bitcoin. Reviewers receive it under the claims process and commit to the exact reviewed package through <code>evidence_merkle_root</code> and <code>claim_hash</code>.
+
+For <code>RAPID_OWNER_RECOVERY</code>, <code>claimant_destination_script_hash</code> is the hash of the release output script that the owner's automatic factor signs. For an assessed claim it is the proposed claimant destination governed by the recovery policy. The claim mode is part of <code>claim_hash</code> and cannot be changed by the certificate.
+
+===Evidence assessment===
+
+Watermark verification follows the QSAVE Quantum Watermarks and Automatic-Factor Registry proposal and returns a structured assessment. The assessment does not itself select a percentage. The recovery policy maps the verified class to a schedule.
+
+The initial policy vocabulary is:
+
+{| class="wikitable"
+|-
+! Class
+! Typical basis
+! Process
+|-
+| Automatic
+| Consensus-valid second factor
+| Rapid owner recovery to the outputs the factor signs, for every source item the factor covers
+|-
+| Gold
+| Deterministic seed proof or signed recovery authorization registered in advance
+| Machine verification and short administrative publication
+|-
+| Silver
+| Strong watermark or externally authenticated evidence
+| Scoring, bond, challenge period, staged release
+|-
+| Bronze
+| Legal or institutional evidence
+| Human review, larger reserve, longer challenge period
+|-
+| Disputed
+| Conflicting or incomplete claims
+| No release until adjudicated or specifically staged
+|}
+
+The labels are descriptive. The activated policy MUST use numeric class identifiers and fixed rules. The reference test profiles use four classes. Their figures are test values.
+
+===Rapid owner recovery===
+
+Protective entry can occur because a wallet omitted or lost a factor carrier, because a factor service was unavailable, or because a first-factor attacker moved the coin first. A later claimant may use the rapid path only by supplying the complete automatic authorization that would have distinguished the original holder from an attacker holding only recovered classical keys.
+
+A rapid release MUST satisfy all of the following:
+
+# every source item committed by <code>recovery_id</code> that is being released is covered by an activated direct seed/root or source-matched watermark factor;
+# the witness reveals the canonical source descriptors and classification vector whose hashes are committed by the recovery output;
+# each factor proves the same source relation required for a normal spend and authorizes the complete rapid-release transaction, outputs included, in a message that binds the spent recovery outpoint and the recovery identifier;
+# the release creates exactly one owner-selected release output for each release item, permitted data outputs, and bounded fee or cost outputs;
+# no release output is a protective-recovery output, and every release output is of a class listed under "Release authorization on the owner path";
+# the current height is at least the entry height plus <code>rapid_recovery_delay_blocks</code>, a value the activated profile sets and MAY set to zero; and
+# the release record identifies <code>RAPID_OWNER_RECOVERY</code> and commits to every released source item, factor, output, amount and fee.
+
+Whether <code>rapid_recovery_delay_blocks</code> should be non-zero at all is '''an open question for the activated profile'''. A delay serves a challenge process, and the owner path admits no challenge: the release is authorized by the automatic factor for the source, so a competing claimant would have to produce that same factor, which is a seed-compromise case that no waiting period resolves. A profile that sets a delay MUST state which risk it addresses. A profile MAY set zero, in which case an owner who can prove ownership recovers in the next block.
+
+A rapid release requires no proof that a release output belongs to the wallet that held the source. The owner's automatic factor signs the exact release transaction, outputs included, and that is the whole authorization. A same-wallet rule would trap an owner who is leaving a compromised wallet.
+
+A destination named by the first-factor entry transaction has no standing. A quantum attacker who caused the entry holds the first factor alone, cannot produce the automatic factor, and so cannot authorize a release to any destination.
+
+The owner path accepts the automatic factors of the active registry. In the emergency deployment those are the QD5 Profile S signature, for a source with a record in the node's registration index, and the seed-derivation proof, for a source of a family that factor's registry entry supports. A coin with no seed phrase behind it has no automatic factor in that deployment: pay-to-public-key outputs such as the early outputs commonly associated with Satoshi, multisignature outputs whose signers did not each register in advance, and arbitrary scripts. Such a coin leaves protective recovery by release on evidence, on the governance path. It stays releasable on that path at every later height. Nothing is lost when advance registration ends: an owner who has not registered spends by the seed proof where it applies, or recovers the coin via recovery, and that claim does not expire.
+
+====Why rapid release does not require keyholder authorization====
+
+A rapid release is authorized by the automatic factor that would have authorized a normal spend of the source. The holder of that factor selects the outputs, as in a normal spend, and the factor signs them. No third party exercises discretion, so there is no decision for keyholders to take.
+
+It is therefore one branch of the recovery output's script, taken atomically in a single transaction, and not a request that governance grants. Value does not enter a custodial state and then require release from it. Either the spender supplies a valid automatic factor over the exact release transaction, in which case the coins move to the signed outputs immediately, or the spender does not, in which case the output remains where it is and the governance branch is the only route — the assessed-claim process, with its evidence, certificates, challenge periods and reserves.
+
+Requiring keyholder authorization on this path would add no security and two costs. It would give the keyholders, or a single veto holder, the ability to prevent an owner, who has satisfied every consensus condition, from recovering their own coins; and it would place a governance step in the highest-volume path, which is the migration route most holders would use.
+
+The keyholders exist to answer questions consensus cannot: whether a claimant is the lawful owner, whether evidence is sufficient, and whether a competing claim survives. Those questions arise when no automatic factor is supplied for the source, so that a release depends on a judgment about evidence. Authorization is therefore assigned by release class, not by whether the output happens to be a recovery output:
+
+{| class="wikitable"
+|-
+! Release class
+! What decides the destination
+! Required authorization
+|-
+| Rapid owner recovery
+| The owner, whose automatic factor signs the outputs
+| Automatic factor over the exact release transaction, timelock and fee cap. '''No keyholder approval and no veto.'''
+|-
+| Assessed claim, reserve disposition, or any long-term hold
+| Human or institutional judgment on evidence
+| The keyholders of one level, each with a classical and a Profile S signature, with certificates, challenge periods, reserves, the level's delay and the veto
+|}
+
+====Release authorization on the owner path====
+
+Because no keyholder approves a rapid release, the automatic factor carries the whole security burden and MUST be verified by consensus.
+
+The owner's automatic factor MUST sign a release message that commits to the exact-transaction digest defined under "Exact-transaction digest". The digest binds the transaction version and locktime, every input with its outpoint, sequence, spent amount and spent script, and every non-carrier output with its amount and script. The spent recovery outpoint is among the inputs. The release message also holds the network and activation identifiers, the <code>recovery_id</code> committed by the spent recovery output and the source-set hash. It binds the recovery profile through <code>recovery_id</code>, whose preimage holds the recovery profile identifier and <code>conditional_profile_hash</code>, the hash of the deployment profile, and the deployment profile hash commits <code>recovery_profile_hash</code>. A factor produced for another transaction, for another recovery outpoint or for another set of outputs MUST fail.
+
+The release requires no proof that a release output is derived from, or controlled by, the root or policy that controlled the source, and the release uses no verifier-supplied nonce. A release output MUST be one of: a P2PKH, P2WPKH, P2TR or P2SH output; a P2WSH output whose witness script the release discloses, where that script hashes to the program and is not a recovery script; or an output that an entry of the post-quantum-native registry names. A release to any other script, to an empty script or to a provably unspendable script is invalid. The exit-only rule under "Re-redirection and re-wrapping" applies as well: a release output MUST NOT be a protective-recovery output. A release output that is itself unmigrated remains subject to conditional spending when it is later spent.
+
+A destination named by the entry transaction has no standing. Each recovery output holds one source (see "Shape of an entry"), so the release of one source leaves the output of every other source where it is.
+
+An aggregated release transaction contains N release items. Each item maps to exactly one release output, so the per-release rule above ("exactly one owner-selected release output for each release item") applies per item. Where an activated factor entry permits one proof to cover several items, the aggregate proof MUST bind the complete item list — each item's recovery identifier, sources and release output — so that no item can be substituted or omitted without invalidating the proof, and an aggregate whose proof fails releases nothing. No factor entry of the emergency deployment permits one proof to cover several items. In the reference implementation a release by an owner's factor carries one item with one source. The reference implementation defines the aggregate message and a profile limit on items for a later entry.
+
+A release authorized by a registered signature verifies one registration opening and one signature for each source. A release authorized by the seed-derivation factor verifies one proof for each source. Both are subject to transaction weight, mempool policy, mining selection and every companion conditional-spending resource limit like any other transaction; no factor has reserved admission or priority. The profile SHOULD state the expected on-chain cost of each factor on this path.
+
+'''Carrier of the owner's factor.''' The owner's factor travels as witness data in the proof transaction of the conditional-spending proposal, as stated under "Where the authorizations travel", and the release record's artifact is empty. A record-carrier output holds at most 3,200 bytes of a release record, which a QD5 Profile S factor of 8,167 bytes and a seed-derivation proof of about 273,000 bytes both exceed. In the reference implementation an owner released a coin from recovery through a node with each factor carried this way: the release weighed 1,719 weight units, and its proof transaction 8,454 with the Profile S factor and 275,241 with the seed-derivation proof. A release record above 3,200 bytes travels in the same witness, beside the factor, as stated under "A large release record travels in the witness". An owner's release MAY hold fee-only inputs after its recovery inputs, as stated under "Fee-only inputs in a release"; the bundle that claims them follows the record items in that witness. With a fee-only input of 30,000 satoshis, an owner's release of a one-satoshi recovery output and its proof transaction weighed 19,202 weight units together.
+
+'''Release by a QD5 Profile S signature.''' The node reads the registration from its registration index and takes the record's commitment as the commitment the factor must open. The record MUST be anchored while advance registration is open and below the height of the release. The signature is verified against the source script, with the release message as the signed message.
+
+'''Release by the seed-derivation proof.''' This rule is admitted (ruling of 10 December 2026), and the reference implementation drops its "proposed" labels, with no change to a rule or a hash. It is built in the reference implementation. There a release by this proof is charged the cost row of its proof, 50,000,000 units or 100,000,000 for a Taproot source, and a coin redirected from a BIP86 Taproot output is released by a Taproot key-path proof through a node.
+
+# The release item MUST have exactly one source. Every entry made under "Shape of an entry" meets this condition.
+# The proof's public spent script and amount are those of the item's one source descriptor. The recovery output's script commits to the source-set hash, and the release record's descriptors MUST hash to it, so the script the proof names is the script of the coin that was redirected.
+# The proof is bound to the release through its public-input hash, which is <code>TaggedHash("QSAVE/v1/seedproof-release", release message)</code>. A proof made for a direct spend is refused as a release, and a release proof is refused as a spend.
+# The node has no expected commitment. A record registered for the source script places no requirement on the proof, and the seed proof stands with no registration (ruling of 9 December 2026, which withdraws the registered-commitment rule made earlier that day). The artifact is <code>Cx</code>, 32 bytes, followed by the proof. <code>Cx</code> is named by the releaser and is a public input of the proof, as on a spend: the proof shows that one seed gives both <code>Cx</code> and the key of the source script.
+# The record's network byte is checked as on a spend.
+
+The proof binds the source amount. The value released is the recovery output's value, which is the source amount less the entry fee, and the exact-transaction digest binds it.
+
+When all rapid-path rules succeed for a source item, the profile MAY release that item's full attributable amount less its deterministically allocated network fees and published recovery costs. The actuarial percentage table does not apply because the release is authorized by a consensus-valid factor. A release of a proved source spends that source's own recovery output, and the outputs of the other sources of the same entry stay where they are.
+
+====Re-redirection and re-wrapping====
+
+The owner branch is exit-only. A rapid release moves value out of protective recovery to the release outputs that the owner's factor signs; it MUST NOT return value to a fresh protective-recovery output. An owner cannot use the automatic factor to re-wrap coins into a new recovery hold, and re-entry through the owner branch MUST NOT reset the entry height, delay, challenge state or classification of any output.
+
+Re-wrapping value into a held or reserved recovery state — a reserve output, a pending output or a vetoed output — is a governance action. It is permitted under the governance branch's rules alone, authorized by the keyholders of a level with the certificates, challenge periods and reserves that branch requires, or by a veto holder returning a coin to recovery. This prevents an actor from using repeated redirection to reset timers, launder classification, or manufacture a custodial state the owner branch is designed to avoid.
+
+===Actuarial recovery schedule===
+
+A recovery policy contains a table of the logical form:
+
+<source>
+evidence_class
+maximum_provisional_release_bps
+minimum_reserve_bps
+minimum_challenge_blocks
+minimum_reserve_blocks
+</source>
+
+The level that signs a certificate is named in the certificate and checked against the control structure. The permitted final dispositions are those listed under "Reserve", for every class. A bond or recourse commitment is outside consensus in the emergency deployment, whose protections are the staged release of a level with a delay, the veto and the reserve.
+
+Basis points sum to 10,000 where applicable. The policy in force when the recovery output is created MUST be committed by <code>recovery_policy_id</code>. Later policy changes MUST NOT retroactively reduce a claimant's committed protection.
+
+'''Amounts of a release on evidence, as built.''' Let <code>v</code> be the value of the spent recovery output and let <code>share(bps) = (v / 10000) * bps + ((v mod 10000) * bps) / 10000</code>, with integer division, so a share is rounded down. A claim certificate MUST have <code>claimant_amount</code> at most <code>share(maximum_provisional_release_bps)</code> and <code>reserve_amount</code> at least <code>share(minimum_reserve_bps)</code>, for the row of its evidence class. A finality certificate is held to neither share. For every certificate <code>destination_amount</code> is at most <code>claimant_amount</code>, the two amounts and the reserve are zero or more, and the fee of the release is <code>v</code> less <code>claimant_amount</code> less <code>reserve_amount</code>. At a level with no delay <code>destination_amount</code> equals <code>claimant_amount</code>. At a level with a delay the pending output holds <code>claimant_amount</code> plus <code>reserve_amount</code>, and <code>claimant_amount</code> less <code>destination_amount</code>, the fee left for the completion, is at most <code>maximum_recovery_absolute_fee</code>. With a destination list the listed amounts are the keyholders' figures and add up to <code>destination_amount</code>; the node computes none of them.
+
+An illustrative, non-normative schedule is:
+
+{| class="wikitable"
+|-
+! Evidence
+! Provisional release
+! Retained reserve
+! Treatment
+|-
+| Gold
+| 95%-100%
+| 0%-5%
+| Short publication and security checks
+|-
+| Strong Silver watermark
+| 80%
+| 20%
+| Multi-year challenge, bond or equivalent recourse
+|-
+| Bronze
+| 50%-75%
+| 25%-50%
+| Staged release and longer challenge
+|-
+| Disputed
+| 0% unless specifically ordered
+| 100%
+| Hold pending adjudication
+|}
+
+These figures are examples only. The final policy and its supporting risk analysis are '''TBD'''.
+
+===Exact-transaction digest===
+
+Every authorization of a spend of a recovery output MUST sign a message that commits to the exact-transaction digest: the owner's factor, and the claim certificate that the keyholders' Profile S signatures sign. This subsection states the digest as the reference implementation builds it. The digest is the tagged hash, tag <code>PQRECOVERY/release-tx-digest/v1</code>, of:
+
+* the transaction version and locktime, each 4 bytes little-endian;
+* the number of inputs as a 4-byte little-endian value, then for each input in order: the outpoint (32 bytes and a 4-byte little-endian index), the sequence (4 bytes little-endian), the amount of the spent output (8 bytes little-endian) and the SHA-256 of its scriptPubKey;
+* the number of non-carrier outputs as a 4-byte little-endian value, then for each in order: the amount (8 bytes little-endian), the length of the scriptPubKey as a 4-byte little-endian value, and the scriptPubKey;
+* the record binding: the tagged hash of the release record encoded with an empty proof (owner branch) or of the claim certificate (governance branch).
+
+The proof is left out because it signs the digest. The carrier outputs are fixed by rule: they MUST be the final outputs, MUST have value zero, and MUST be byte for byte the one canonical carrier encoding of the record, which splits it into chunks of exactly 400 payload bytes except the last. The same rule applies to the carriers of an entry record. A transaction whose carriers differ is invalid. Changing the version, the locktime, any sequence, the input set, any non-carrier output, the record or the chunk split therefore invalidates the proof, the certificate or the transaction.
+
+Two later rules leave the digest's bytes as they are for every release that was valid before them. The inputs of the digest include the fee-only inputs of a release, each with the amount and script it spends (see "Fee-only inputs in a release"). The record binding is in the digest whether the record travels in record-carrier outputs or, above 3,200 bytes, in the witness of the proof transaction (see "A large release record travels in the witness"); a witness-carried record has no carrier outputs, and its one form is fixed by the rules stated there.
+
+The digest does not cover the witness. On the owner branch the rules fix the witness. On the governance branch the witness holds the keyholders' classical signatures, and the signers could produce a second valid witness for one transaction.
+
+The digest binds the outpoint of each input. An entry transaction with a legacy input can have its transaction identifier changed by a third party before it confirms, and the recovery output then exists under another outpoint. A release SHOULD therefore be made against a confirmed entry.
+
+===Claim certificate===
+
+Before spending a recovery output on the governance branch, the keyholders of one level authorize a claim certificate (the owner branch requires no certificate — its authorization is the automatic factor over the exact release transaction):
+
+<source>
+certificate_version        (2 bytes, value 3; value 4 with a destination list)
+cert_kind                  (claim or finality)
+disposition
+level
+evidence_class
+claim_hash
+claimant_amount
+destination_amount
+reserve_amount
+recovery_nonce
+sources
+claimant_script
+claimant_witness_script
+excluded_veto              (zero under a deployment profile)
+</source>
+
+The certificate hash, under the tag <code>PQRECOVERY/claim-certificate/v3</code>, commits the network and activation identifiers, the recovery profile hash, the <code>recovery_id</code>, source-set hash, kind and state of the spent output, the spent outpoint, the certificate, the script and amount of the first output, the script and amount of the reserve output, and the exact-transaction digest. Each authorizing keyholder's Profile S signature signs the certificate hash. The spent outpoint makes a certificate good for one spend, and <code>recovery_id</code> binds the recovery policy, so the certificate carries no nonce and no policy identifier.
+
+A certificate of version 4 holds a destination list where version 3 holds one destination: <code>claimant_script</code> and <code>claimant_witness_script</code> are replaced by a count of 2 to 8 and, for each destination, its amount, its script and its witness-script disclosure, and <code>destination_amount</code> is the sum of the listed amounts (see "Release to several claimants"). The same binding tag and the same certificate-hash tag serve both versions.
+
+The reference implementation encodes the certificate as follows. Every integer is little-endian.
+
+<source>
+Both versions:
+  certificate_version       2 bytes, value 3 or 4
+  cert_kind                 1 byte: 0 claim, 1 finality
+  disposition               1 byte: 0 for a claim, 1 to 4 for a finality certificate
+  level                     1 byte
+  evidence_class            1 byte
+  claim_hash                32 bytes
+  claimant_amount           8 bytes
+  destination_amount        8 bytes
+  reserve_amount            8 bytes
+  recovery_nonce            32 bytes
+  source_count              4 bytes, at least 1
+  source descriptors        source_count of them
+
+Version 3 continues:
+  claimant_script_length    4 bytes
+  claimant_script
+  witness_script_length     4 bytes
+  claimant_witness_script
+  excluded_veto             2 bytes
+
+Version 4 continues:
+  destination_count         1 byte, 2 to 8
+  for each destination, in the order of the outputs that pay them:
+    amount                  8 bytes
+    script_length           4 bytes
+    script
+    witness_script_length   4 bytes
+    witness_script
+  excluded_veto             2 bytes
+</source>
+
+A script and a witness script are each at most 10,000 bytes. A certificate of any other version, a certificate with a byte after <code>excluded_veto</code>, and a version 4 certificate whose count is below 2 or above 8 do not decode. The binding of a certificate is <code>TaggedHash("PQRECOVERY/claim-certificate-binding/v2", encoded certificate)</code>, and the certificate hash commits that binding.
+
+The final transaction carries a certificate of at most 3,200 bytes in record-carrier outputs. The keyholders' classical signatures MUST use <code>SIGHASH_ALL</code>, which binds those outputs. A larger certificate travels in the witness of the proof transaction, outside what the classical signatures cover, and is bound by the Profile S signatures over the certificate hash. Changing the certificate, claimant destination, amounts, fee, reserve output, input set, sequence, or locktime invalidates the certificate hash, the Profile S signatures, the classical signatures, or all three.
+
+===Provisional release transaction===
+
+A provisional release MUST create:
+
+* claimant outputs whose total does not exceed the policy maximum;
+* one or more recognized reserve outputs containing at least the policy minimum reserve;
+* any explicitly permitted cost outputs within policy limits; and
+* a canonical release record committing to the certificate.
+
+The current block height MUST be at least the recovery output's confirmed creation height plus <code>minimum_challenge_blocks</code> of the committed evidence class. The check uses the creation height stored with the spent output. The certificate carries no release height.
+
+The release MUST be authorized as stated under "Release on evidence". At a level with a delay the claimant's outputs and the reserve are those the pending output commits, and the completion pays them. A first-factor-only attempt to spend a recovery output is invalid, as stated under "Spends that carry no authorization".
+
+The keyholders' authorization in this section governs '''assessed''' releases: provisional releases against scored evidence, reserve dispositions, and any disposition where a human or institutional judgment selects the destination or holds value over time. It does '''not''' apply to rapid owner recovery, which is authorized by the owner's automatic factor over the exact release transaction. See "Why rapid release does not require keyholder authorization".
+
+Because the owner path carries no keyholder approval, no keyholder and no veto holder can stop a holder who satisfies every consensus condition from recovering their own value. Censorship risk under this proposal is therefore confined to assessed claims, where the release depends on a judgment the keyholders are constituted to make.
+
+===Reserve===
+
+A reserve output is an output of the same recovery instance that records the evidence class and the claim hash it was retained under. A claim certificate MUST NOT spend it, so that the class's share of the retained part is not released twice. It is released by a finality certificate, authorized as a release on evidence is, no earlier than its creation height plus <code>minimum_reserve_blocks</code> of its class. A finality certificate MUST NOT spend a recovery output. The owner path remains available on a reserve output at every height.
+
+The finality certificate declares one permitted disposition:
+
+* release to the successful claimant;
+* release to a successful competing claimant;
+* continued reserve under a successor policy that does not reduce accrued claimant protection; or
+* payment of defined costs or damages within policy limits.
+
+Bitcoin nodes verify the certificate, its kind, thresholds, amounts, the shape of each destination, and heights. They do not verify that claims or appeals are legally exhausted.
+
+===Provisional-release loss protection===
+
+Retaining 20% cannot make a rightful owner whole if 80% was irreversibly released to a false claimant. Any policy permitting a substantial provisional release MUST therefore require one or more of:
+
+* a claimant bond;
+* an insurer or bond sponsor;
+* legally enforceable clawback;
+* staged rather than immediate release;
+* validator or adjudicator collateral; or
+* a lower initial release.
+
+The recovery policy MUST state which protection applies and commit to its evidence. Bitcoin consensus can verify an on-chain bond but cannot guarantee off-chain insurance or legal collection.
+
+===Held for the owner===
+
+Protective redirection transfers no beneficial ownership. A recovered coin is held and is not disposed of: it stays in a recovery or reserve output until it is released to its owner or to a successful claimant (ruling of 9 December 2026, which confirms the ruling of 7 December 2026). No disposition dedicates a recovered coin to a public-good or charitable use.
+
+The reference implementation refuses a certificate that declares the withdrawn public-good disposition value, with the reason <code>qsave-disposition-not-permitted</code>.
+
+Any spend of a recovery output moves what the output carries, by the rules under "Assets carried by a coin".
+
+===Assets carried by a coin===
+
+Other protocols attach tokens to bitcoin: to one satoshi, to an output, to an address, or to a coin through records kept off the chain. A node of this proposal reads none of them. The ruling is that no token should be lost (10 December 2026). This section states what the rules of this proposal do for each kind, the limits that remain, and what a holder should do. The statements about other protocols rest on a reading of each protocol's published rules; no indexer of any of them was run, and no inscription, Rune or other token was made in a test.
+
+'''What the entry rules keep.''' The one-script rule and the first-satoshi rule (see "Shape of an entry") are consensus rules, so they hold against a party who has a victim's classical key. Under them the first satoshi of every coin lands in its own recovery output, every recovery output holds at least one satoshi, and the first output of an entry that is other than <code>OP_RETURN</code> is a recovery output of the one script the entry spends. An entry and a release carry no data output of another protocol. Each record carrier of this suite is <code>OP_RETURN</code> followed by one data push to the end of the script. In the reference tests, under both carriers and for every record kind, no carrier begins <code>OP_RETURN OP_13</code>, which is the Runes marker, and no pushed data begins with the Counterparty, Omni or Stamps prefix or has the 34-byte form of an RGB commitment. The same check MUST be run on the deployment's magics once the activation parameters are fixed, and it has not been run on them.
+
+'''Where the first satoshi and the first output go at release.''' As tested on transactions the reference implementation accepted:
+
+{| class="wikitable"
+|-
+! Transaction
+! First satoshi of the recovery coin
+! First output that is other than <code>OP_RETURN</code>
+|-
+| Owner release
+| Output 0, the destination; the last satoshis are the fee
+| Output 0, the destination
+|-
+| Pool release at a level with no delay
+| Output 0, the destination; the reserve follows
+| Output 0, the destination
+|-
+| Pool release to several claimants at a level with no delay
+| Output 0, the first-listed claimant; then the other claimants in order; the reserve last
+| Output 0, the first-listed claimant
+|-
+| Pool release at a level with a delay
+| Output 0, the pending output, which holds every satoshi
+| Output 0, the pending output
+|-
+| Completion
+| Output 0, the destination; then the reserve
+| Output 0, the destination
+|}
+
+The reserve retains value and no token that follows the first satoshi or the first output. Among several claimants the first-listed one receives both, and the keyholders choose the order.
+
+'''Tools.''' The tools of the reference implementation send a coin that may carry an inscription or Runes to recovery on its own, as the first input, and tell a mover to do the same (ruling of 10 December 2026; built in the test wallet). The test wallet refuses a transfer of several coins that holds a coin flagged as carrying an asset.
+
+'''Known limit: a token in a coin's fee tail.''' The last satoshis of a coin, as many as the fee the coin pays, go to the miner. An inscription that sits on one of those satoshis leaves the coin with them, and so do token units that are counted in satoshis. In an entry of several coins of one script, the satoshis that the fees in front displace from the end of one coin land in the next recovery output, which answers to the same script. The two recovery fee limits bound the tail. This is accepted as a bounded case (ruling of 10 December 2026). The tools of the reference implementation pay fees from separate inputs, so that the coin's recovery output holds its full value; a check that every tool does so is an open item. A coin MAY still pay its own fee into recovery, which is what lets a party with no other coin protect one.
+
+'''Known limit: sealed tokens.''' Four protocols treat a token as gone when the coin it is tied to is spent by a transaction that lacks the protocol's own commitment or marker. An entry has a fixed shape and cannot hold one. A commitment field in an entry was considered and refused: the classical key alone signs an entry, and such a field would let its holder direct the token to a seal of their own. For each of the four, a spend with a second factor works as today, and a party who has the classical key cannot take the token. That party can end the token under the other protocol's rules by sending the coin to recovery, and so can an owner who has no factor. The bitcoin itself stays recoverable in every case. The cases, each with what the holder should do (ruling of 10 December 2026):
+
+{| class="wikitable"
+|-
+! Protocol
+! What its rules do when the coin goes via-recovery
+! What the holder should do
+|-
+| RGB
+| The seal's coin is spent with no commitment, and the state assigned to the seal is lost under RGB's rules
+| Hold a second factor for the script of each coin that carries a seal, registered before advance registration ends, and spend with it. A seal on an ordinary key-hash output is also served by the seed proof
+|-
+| Taproot Assets
+| The anchor output is spent with no new asset commitment, and the asset is invalid under that protocol's rules
+| Hold a second factor for each anchor coin and spend with it. Ask the wallet whether later anchor outputs, whose keys change with every transfer, are covered
+|-
+| Open Assets
+| The entry holds no marker output, and every output is uncoloured
+| Move or redeem the asset before activation, or hold a second factor for the coin
+|-
+| Colu
+| The entry holds no transfer instruction. The note did not obtain Colu's rule for that case and treats the asset as lost
+| Move or redeem the asset before activation, or hold a second factor for the coin. In a spend with a factor, allocate every unit by explicit instruction, because Colu sends a remainder to the last output, which is the carrier output
+|}
+
+For RGB and Taproot Assets one rule is drafted that each protocol could adopt: read an entry as a move of the token, unchanged, to the recovery output of the same input. The developers of those protocols are among the parties to be asked in writing how long they need. The Enforced stage is not held for them.
+
+'''Tokens that belong to an address.''' A Counterparty, Omni or SRC-20 balance is moved by a spend from its address that carries the protocol's data. Such a spend has spender-chosen outputs, so after enforcement it needs the second factor, and an entry has no room for the data. A party with the classical key therefore cannot move the balance. An owner with a second factor moves it as today, also after the address's bitcoin has gone to recovery. For an owner with no factor the balance stays at its address under that protocol's rules until the protocol adopts a rule by which a release speaks for the source address; the note drafts that request.
+
+'''Runes in a spend with a factor.''' Under the Runes rules the carrier output of the pair counts as an output that is other than <code>OP_RETURN</code>. A wallet that moves Runes in a spend with a factor SHOULD build its runestone after the carrier output is counted, SHOULD place an ordinary output ahead of the carrier, and SHOULD avoid an edict that pays every output. This guidance is '''proposed''' and rests on the note's reading of the Runes rules.
+
+===Lightning channels===
+
+The conditional-spending proposal, under "Lightning channels", states what happens to a channel when the rule switches on, and a route by which channel partners sign, before switch-on, a transfer of the channel's funding output to a recovery output. That route places two requirements on this proposal.
+
+# The recovery profile, its control structure included, MUST be published and MUST NOT change before channel partners sign their transfers, because each transfer pays a recovery address computed from the profile (see "Recovery address").
+# The recovery policy MUST accept the latest channel state as evidence for a claim on the channel's recovery item, and MUST state how one recovery item is divided between the two partners. The certificate form is built: a version 4 claim certificate pays 2 to 8 destinations (see "Release to several claimants"). The division rule of the policy, and the evidence it accepts for a channel's balance, are '''TBD'''.
+
+A transfer to recovery signed in advance has its fee fixed when it is signed, because an entry carries no anchor output today (see "Shape of an entry", where one anchor output is ruled and not yet implemented). Partners who need a choice of fee sign several copies at different fees.
+
+==Rationale==
+
+===White-hat rationale===
+
+A transaction forced by consensus into a recognized recovery output cannot give the first-factor signer unilateral beneficial control. This supports the factual description that the transaction preserves rather than appropriates value. It may also support legal arguments that an actor who moves imminently vulnerable coins solely into the mandated recovery structure acts protectively.
+
+This document does not grant immunity or decide motive. Legal recognition of white-hat conduct, lost-property duties and sanctions treatment requires legislation, court decisions, agreements, or other authority outside Bitcoin consensus.
+
+==Deployment==
+
+===Activation and profile governance===
+
+The emergency deployment activates this proposal, the conditional-spending proposal and the seed-derivation factor together at one enforcement height.
+
+The initial recovery profile MUST be published before any signal for the deployment is raised, and so before the conditional-spending enforcement height, and MUST include:
+''Note: conditional spending is deployed dormant and enforced on a signalled height rather than a published date. The profile must therefore be complete and published before any signal is raised, because a wallet cannot compute a recovery address without it (see "Recovery address") and Lightning channel partners sign transfers to recovery against it (see "Lightning channels"). Profile preparation MUST NOT be a race against activation.''
+
+
+* the control structure, expressed as profile data and in its canonical encoding: the groups, each with its keyholders' classical public keys and Profile S authority hashes and its threshold; the levels and their delays; the veto holders, each with a classical public key and a Profile S authority hash; the confirmation period of a veto; and the rate limit, if any. The values are '''TBD''' (see "Control structure as profile data");
+* the Profile S entry under which keyholders and veto holders sign, with the parameter set SLH-DSA-SHA2-128s;
+* the exact recovery script and descriptor;
+* the record and certificate encodings;
+* the recovery policy tables;
+* <code>rapid_recovery_delay_blocks</code> and the ordinary and rapid-release fee and cost limits;
+* signer qualification and geographic-distribution disclosures;
+* signer loss, compromise, replacement, and emergency procedures;
+* reference software and test vectors; and
+* independent technical and operational audits.
+
+Because recognized keys affect transaction validity, changing the consensus-recognized profile requires a new activation or a previously activated profile-change mechanism whose limits are fully specified. A mechanism for changing the pool's keyholders is ruled and not yet implemented; "Change of the pool's keyholders" states it, with the values still open. Keyholder signatures alone MUST NOT silently rewrite the recognized profile.
+
+The signer set gains consensus recognition only if the recovery profile is activated through Bitcoin's deployment process. Neither QSAVE, the proposed signers, nor publication of the keys can grant that authority. Selecting the initial keys and accepting their centralization and liveness tradeoffs are part of the soft-fork decision itself.
+
+==Performance Impact==
+
+Protective entry adds a recovery record and one or more larger recovery outputs. A governance-path release carries the classical signatures of one level, one Profile S signature for each of them, and a claim certificate; a rapid owner release requires the automatic factor for each released source over the release transaction, with no keyholder and no certificate. These costs are greater than an ordinary spend and must be included in relay, mining and block-wide proof limits.
+
+Measured on the reference implementation at SLH-DSA-SHA2-128s, with the Profile S signatures as witness data in the proof transaction, in weight units of the pool transaction and its proof transaction together: a release signed by two keyholders, 18,190; by three, 26,294; by six, 50,318; a veto of one pending output, 9,381; a veto of four pending outputs with one signature, 11,928; a completion, 1,011. At the default minimum relay fee a release signed by two keyholders costs 4,558 satoshis and a veto 2,346, and both are taken from the coin. A coin smaller than a release's fee is released with fee-only inputs that pay the fee (see "Fee-only inputs in a release"): a pool release of a two-satoshi output with one fee-only input weighed 27,342 weight units with its proof transaction. An owner's release by a seed-derivation proof weighs about 277,000 weight units with its proof transaction.
+
+A release whose certificate travels in the witness is lighter than one whose certificate fills eight outputs. Measured through a node, release and proof transaction together: a source script of 2,700 bytes with a certificate of 2,924 bytes in eight outputs, 29,979 weight units; a source script of 3,500 bytes with a certificate of 3,724 bytes in the witness, 20,950; a Taproot leaf of 3,400 bytes with a certificate of 3,624 bytes in the witness, 20,851; a bare script of 9,987 bytes with a certificate of 10,177 bytes in the witness, 27,404; and a lock of 9,923 bytes with a certificate of 10,113 bytes in the witness, 27,340. The pool release of a source of about 10,000 bytes is about 6,850 virtual bytes, so a coin of 10,000 satoshis cannot pay the relay fee of its own pool release; fee-only inputs in a release serve that case.
+
+The final profile MUST publish worst-case transaction weight, signature and proof counts, verifier memory, certificate parsing cost, UTXO growth, claim batching behavior and reorganization tests. Off-chain evidence review is not a consensus performance cost, but its records must not be fetched during validation.
+
+==Backward Compatibility==
+
+The reference recovery output may be expressed as P2WSH and remains understandable to existing wallets and nodes as a Bitcoin output. The additional entry, certificate, reserve, and destination rules form a soft fork: older nodes do not enforce them and may accept a recovery spend that upgraded nodes reject.
+
+Wallets that do not understand protective recovery should not construct or sign recovery transactions. Watch-only support SHOULD display the source recovery identifier, policy, reserve status, and earliest permitted release height.
+
+==Security Considerations==
+
+* '''Signer capture''': collusion by the threshold of every group of one level can authorize an improper release. It completes unless a veto holder vetoes within the level's delay and a second veto holder confirms the veto. Independence, bonding, audit, and legal controls remain necessary.
+* '''Liveness''': a group that loses its threshold cannot release at its level. If no level can act and no profile change is possible, coins with no owner factor stay in recovery; they are not burned and are not releasable until a new profile is activated. The proposal MUST disclose liveness and replacement procedures. Rapid owner recovery is outside this risk: it requires no keyholder, so a holder with a complete automatic factor cannot be blocked.
+* '''Release-binding failure''': because no keyholder reviews a rapid release, an error in the binding between the automatic factor and the release transaction is directly exploitable. A factor that verified against a different recovery outpoint or a different set of outputs would let a third party redirect a release. The transaction message MUST be specified, tested and reviewed to the same standard as the factor itself.
+* '''Quantum attack on recovery keys''': the classical public keys are long-exposed. Every release, veto and confirmation also needs a Profile S signature from each classical signer, under a key whose hash the profile names, so a recovered classical key authorizes nothing by itself. Recovery outputs should eventually migrate to P2MR or another PQ-native construction.
+* '''Attacker-selected recovery profile''': only consensus-pinned profiles are recognized.
+* '''False evidence classification''': consensus verifies the certificate, not the private evidence. Keyholders can misclassify a claim.
+* '''Insufficient reserve''': provisional release must be backed by adequate recourse.
+* '''Policy capture''': the entry transaction commits to the policy version so later changes cannot silently worsen terms.
+* '''Privacy''': claim evidence remains off-chain; public commitments may still reveal timing and recovery relationships.
+* '''Censorship''': keyholders may refuse an assessed release, and a mining majority can keep a veto out of blocks for the length of a delay, after which the release is final. A blocked release remains in recovery rather than moving to an attacker. Owner recovery is not subject to keyholder refusal.
+* '''Profile replacement''': a compromised or unavailable profile may strand funds unless a safe, consensus-recognized successor mechanism exists. A successor profile would govern new entries; coins already in recovery stay under the keys of the profile they entered under unless a rule moves them. A change of the pool's keyholders, with a move of held coins, is ruled and not yet implemented (see "Change of the pool's keyholders").
+* '''Chains where the rule is not in force''': a recovery output is protected by rules that a chain has to enforce. The owner branch of the recovery script is <code>OP_1</code>, which old rules satisfy with no key and no proof, and the governance and veto limbs hold classical keys. On a chain, or at a height, where the rules of this proposal are not in force, an output of any kind in this proposal can therefore be spent by anyone. This property stays, and this document states it. The rule under "Spends that carry no authorization" requires a release record from <code>optional_height</code>, so on a chain that runs the deployment the exposure ends at that height. In a run on the reference implementation, a recovery output created in the Optional stage was accepted for spending with no signature while the requirement applied from the enforcement height, and the same spend was refused once the requirement applied. Two consequences follow. First, a coin MUST NOT be redirected into protective recovery at a height where a spend of a recovery output does not require a release record: a wallet MUST take the stage from its node, MUST NOT derive it from published heights, and MUST refuse to build a redirection otherwise. This covers a transfer to recovery signed in advance by Lightning channel partners. Second, across a chain split a redirection confirmed on the enforcing chain can be replayed by anyone on a chain that does not enforce, where its recovery output is then spendable by anyone; a wallet cannot prevent that.
+* '''Captured veto holder''': any one veto holder can stop a release at once, and no keyholder can override a veto. A veto lapses unless a second veto holder confirms it within the confirmation period. One captured holder can therefore delay each release by up to that period, and costs the claimant the veto's fee each time, within the recovery fee limits; it cannot block a release for ever. The known cost of the rule is that a lone honest veto holder cannot stop a theft: if the threshold of a level is captured, an improper release completes unless at least two veto holders act, so the attacker needs all but one veto holder to fail, where a veto that could not lapse needed all of them to fail.
+* '''Captured keyholder group''': a captured group can release a coin to a wrong destination each time a veto returns it. Honest veto holders must act inside the delay on every round, and the fee of every round is paid from the coin. Replacing the group needs a profile change. The rule for this case is deferred and is '''TBD'''.
+* '''Fees taken from the coin''': a release, a veto, a confirmation and a completion spend pool outputs alone, so each pays its fee from the coin. Each transaction is within the recovery fee limits; the number of rounds of release and veto on one coin is not bounded. Where the fee comes from is deferred and is '''TBD'''.
+* '''Lightning channels''': a channel's coins moved into recovery by a transfer signed in advance are released on evidence. The keyholders' policy decides how one coin is divided between two partners, and a version 4 claim certificate pays both (see "Lightning channels" and "Release to several claimants").
+* '''Entry-selected destination''': a destination named by the entry transaction has no standing. A release pays the outputs that the owner's automatic factor signs, and a first-factor-only signer cannot produce that factor.
+* '''Entry shape''': a party who holds a cracked key and no second factor can make an entry, so the shape of an entry is fixed. Each source pays its own single recovery output for its full value less its share of the fee. A coin therefore stays whole, at a value that can pay for its release, and each recovery output answers to one owner's factor (see "Shape of an entry").
+* '''Fee-only inputs''': a fee-only input is held to every rule of a normal spend, so its owner authorized the exact transaction with both factors. Its value cannot reach a recovery output, and the fee limits of the whole transaction are unchanged, so the form gives a miner no more than a transfer without it. A factorless coin's share of the fee is divided by every input (see "Fee-only inputs").
+* '''Large and bare sources''': a bare non-standard script spent with a signature in its scriptSig enters recovery, and a source whose release record exceeds 3,200 bytes is released with the record in the witness of the proof transaction (see "Source descriptor of a bare script" and "A large release record travels in the witness"). Two limits remain in the reference implementation. A coin whose executed path exceeds 100,000 bytes can enter recovery and has no release route there; the fix is ruled and not yet implemented, and its limits MUST be fixed before activation (see "Known limit: an executed path above 100,000 bytes"). A factorless coin of zero value has no valid entry (see "Known limit: a coin of zero value").
+* '''One script for each transfer''': the factorless inputs of an entry spend one script, so a party who holds a victim's classical key cannot place a coin of their own first and collect in their own recovery output what the victim's coins carried (see "Shape of an entry").
+* '''First satoshi''': the fees paid by the inputs in front of a coin are smaller than that coin's recovery output, so an input placed in front cannot push a coin's first satoshi into the fee or into another output, and a coin cannot be paid away whole as fee.
+* '''Fee tail''': the last satoshis of a coin, as many as its own fee, go to the miner, with any token on them. The recovery fee limits bound the amount (see "Assets carried by a coin").
+* '''Sealed tokens''': under the rules of RGB, Taproot Assets, Open Assets and Colu as read for this proposal, a token on a coin that goes via-recovery is lost, whoever sends the coin. A holder protects such a token with a second factor for the coin, or by moving it before activation (see "Assets carried by a coin").
+* '''Fee-only inputs in a release''': a release with fee-only inputs still needs the owner's factor or the keyholders' signatures, which sign every input through the exact-transaction digest. A fee-only input adds fee and nothing else, with its own factor, and the fee of the whole transaction stays within both recovery fee limits.
+* '''A certificate in the witness''': the keyholders' classical signatures leave out a witness-carried certificate. The Profile S signatures cover it through the certificate hash, and a release is invalid without them.
+* '''Small outputs and the reserve''': in the reference implementation a release on evidence of a recovery output under two satoshis pays the first satoshi to the reserve. The rule that sends it to the destination is ruled and not yet implemented (see "Release on evidence").
+* '''Pending release to a wrong claimant''': an owner with a valid automatic factor can take the coin back while a release on evidence is pending, and the pending release is then cancelled (see "Owner release of a pending output").
+* '''Incomplete output support''': a recovery implementation that rejects a mandatory source class can recreate the burn outcome this suite is designed to avoid.
+
+==Test Vectors and Reference Code==
+
+Required vectors include:
+
+* entry from every historical and current output class selected by universal conditional spending;
+* a mixed transaction in which one factorless unmigrated input makes every spendable output recovery-only;
+* an entry of the first form, with one input and one recovery output, accepted;
+* an entry of the second form, with several inputs of one script that each pay their own recovery output at the same position, accepted, and each output then released by the owner's factor for its own source alone;
+* an entry whose one input pays two recovery outputs, an entry whose two inputs pay one recovery output, and an entry of the second form whose outputs are in another order than its inputs, each rejected;
+* an entry of the second form in which value moves from one input into another's output, and one in which a single input pays more than <code>cap / n</code> of the fee while the total fee is within the limits, each rejected; an input that pays exactly <code>cap / n</code> accepted;
+* an entry with fee-only inputs: a lock whose signatures need an input position at or above the number of outputs, refused alone and behind too few fee-only inputs and accepted behind enough; a second factorless coin of the same script beside it, accepted with its own recovery output, and one of another script, rejected; an input that no factor claims and that has no recovery output, a factorless input claimed as fee-only, every input claimed, recovery outputs in another order, an output for a fee-only input, value of a fee-only input in a recovery output, a factorless input one satoshi over <code>cap / n</code> with <code>n</code> counting every input, a fee-only coin that takes the total fee over the limit, and a factor made for another transaction, each rejected;
+* a bare non-standard source whose scriptSig holds a <code>SIGHASH_ALL</code> signature, entering recovery with the marker path in its descriptor; the same input with a witness, keeping the opaque form;
+* a release record and a claim certificate of exactly 3,200 bytes in eight outputs and of 3,201 bytes in the witness, each accepted; one of 200,000 bytes accepted and one of 200,001 rejected; a record that fits its outputs offered in the witness, a record in both places, a byte after a witness-carried record, a stripped record, the record of another output, a witness-carried release record that holds its artifact, and every one-bit change of a witness-carried record, each rejected;
+* an entry of several factorless inputs of one script, accepted; the same with one input of another script, in either order, and with scripts that differ by one byte, each rejected;
+* the first-satoshi rule: a coin alone that pays a fee of zero, of one satoshi and of its value less one, each accepted; a coin paid away whole as fee, a fee-only input in front that holds as much as the factorless input's recovery output, and one that holds more, each rejected; one that holds one satoshi less, accepted;
+* an entry that spends a pay-to-anchor output at each input position, and an entry with a pay-to-anchor output, each rejected; an input whose script differs from pay-to-anchor by one byte, entering recovery;
+* a release to two claimants and to eight; a list of one and a list of nine; a list whose sum is one satoshi high or low; two destinations with one script; a destination of zero; at a level with a delay, a last destination at the absolute fee limit; and a completion that divides otherwise than the list, each rejected; a lapsed veto of a list release completed with the last destination reduced by the veto's fee;
+* a release by the owner and by the pool with fee-only inputs after the recovery inputs, accepted, including a recovery output of one satoshi; a fee-only input before a recovery input, an extra input that no bundle claims, a bundle that claims fewer inputs, a fee-only coin that takes the whole fee over a limit, a factor that does not verify, another coin in the fee-only input's place under the earlier signatures, and a bundle on a veto or a completion, each rejected;
+* a mover commitment in the nonce of an entry: the mover's claim verifies; a claim with an altered payee, another network identifier, another key, or the output of another transfer is refused;
+* an owner's release of a pending output and of a vetoed output, by each owner factor, accepted under a profile that requires the rule; the completion of that release then rejected; the same spend with no factor rejected;
+* a finality certificate and a claim certificate that declare the withdrawn public-good disposition value, each rejected;
+* post-quantum-native inputs that do not trigger recovery by themselves;
+* construction of the recovery output for each control structure a profile may carry, and for one level of two 3-of-5 groups, matching the script of earlier versions of this draft byte for byte;
+* valid and invalid entry records;
+* attacker-selected threshold keys rejected;
+* a valid policy-selected provisional-release and reserve split, plus boundary failures;
+* release before the minimum height rejected;
+* incorrect evidence class or policy identifier rejected;
+* destination, fee, reserve, and certificate substitution rejected;
+* one group below threshold rejected for an assessed release; signatures from another group, or from keyholders of another level, counted toward a level, rejected;
+* rapid owner recovery accepted with no keyholder approval, and the same transaction rejected when any output is changed after the factor was produced;
+* an owner-path spend whose factor fails to verify over the exact release transaction rejected outright, and specifically shown not to fall through to the governance branch;
+* an owner-path spend accepted at zero delay under a profile setting <code>rapid_recovery_delay_blocks</code> to zero;
+* an owner-path spend accepted on an output that has been in recovery for a long interval, demonstrating the branch does not expire;
+* a release attempted by a first-factor-only signer rejected for every destination;
+* a keyholder's refusal shown not to block a valid owner release;
+* a release on evidence with every classical signature valid and one Profile S signature missing, or from a keyholder who did not sign classically, or under a key the profile does not name, rejected;
+* a spend of a recovery, reserve, pending or vetoed output with classical signatures and no Profile S authorization rejected, at <code>optional_height</code> and above;
+* valid rapid owner recovery to an output with no derivation relation to the source wallet;
+* missing, reordered, altered and non-canonical rapid-release source descriptors;
+* a release to an entry-selected destination rejected when the owner's automatic factor is absent;
+* partial source proof rejected for an aggregate rapid recovery;
+* a positive and a negative vector for each automatic factor accepted on the owner path: a release authorized by a QD5 Profile S signature and a release authorized by the seed-derivation proof, each rejected when presented against a different recovery outpoint, a different output set or a different recovery identifier;
+* a release on evidence carrying the keyholders' QD5 Profile S signatures accepted, and rejected when a required signature is absent or was made over a different transaction;
+* a release on evidence paying a pending output, completed by a third party after the delay to the committed destination and amount, and refused before it; a completion to another destination, for another amount, with another output or without the reserve, rejected;
+* a first veto by each single veto holder paying a vetoed output with the destination amount reduced by the veto's fee; a confirmation by a different holder returning the coin to the output it came from; a confirmation by the holder who vetoed, a confirmation at the lapse, a second first veto, and a veto paying any other output, each rejected; a lapsed veto completed at the later of its two heights and not before; a veto whose fee exceeds the destination amount rejected; a certificate on a pending or vetoed output rejected;
+* the rate limit, where a profile sets one: two completions in one block over the limit, and a completion in a later block of the window, each rejected; the owner's release not counted;
+* an owner's release by a seed-derivation proof for a single-source item accepted; the same proof for an item whose source is another script, and a proof made for a direct spend, each rejected;
+* the authorization of a release or a veto in an output rather than the proof transaction's witness rejected;
+* a release whose version, locktime, sequence, input set or non-carrier output is changed after it was authorized, and a record split into chunks of another size, each rejected;
+* a pay-to-public-key source, a multisignature source with no registered signer records and an arbitrary-script source entering recovery and leaving by release on evidence;
+* an aggregated release with N items each paying its own release output; item substitution, item omission and destination swap within the aggregate rejected; an aggregate whose shared proof fails releasing nothing;
+* per-route verification-cost accounting at the companion cost-rule boundaries;
+* successor factor continuity on a classical change output;
+* competing-claim reserve disposition;
+* a transfer of a Lightning funding output to recovery signed before switch-on and broadcast after it by one partner, and a release on evidence that divides the item between the partners; and
+* activation and recovery-profile replacement cases.
+
+The reference implementation is at https://github.com/QSAVE/bitcoin-qsave, branch <code>qsave</code>, commit <code>4563d3871d116b7ca41f74492918d3260d5cf78c</code>. The rules of this proposal are under <code>src/consensus/qsave/recovery/</code>. Exact encodings, vectors and signet transactions are '''TBD'''.
+
+==Conclusion==
+
+Universal conditional spending needs a destination for every coin whose first factor succeeds but whose automatic factor is missing. This proposal supplies that destination without deciding ownership at entry. A holder who later proves the full automatic factor can recover promptly to the outputs that factor signs. Other claims follow the published evidence, reserve and challenge process. In neither case may the first-factor signer choose the recovery authorities or take beneficial control merely by reaching the chain first.
+
+==Glossary==
+
+'''Rapid owner recovery'''
+
+A release authorized by the automatic factor for every source item being released. The factor signs the exact release transaction, outputs included, and binds the spent recovery outpoint.
+
+'''Level'''
+
+A list of keyholder groups that must all sign at their thresholds, with the delay before a release they sign becomes final. A release on evidence names one level.
+
+'''Lapse'''
+
+The height at which a veto that no second veto holder confirmed stops holding a release: the later of the pending output's height plus the level's delay and the veto's height plus the confirmation period.
+
+'''White-hat recovery'''
+
+Protective conduct intended to prevent theft and preserve owner claims. Legal recognition depends on external law, not the label used by this BIP.
+
+'''Externally authenticated evidence'''
+
+Encrypted, signed, timestamped, or otherwise authenticated material outside Bitcoin's directly validated history. Its cryptographic protection does not, by itself, turn its legal meaning into a consensus fact.
+
+'''Advance registration end height'''
+
+The last block at which a new registration is accepted: the last height or chain event at which an activated watermark rule may accept newly anchored pre-quantum evidence. A registration made before advance registration ends stays valid at every later height. The height is distinct from the conditional-spending enforcement height and from the height at which value enters protective recovery.
+
+==Changelog==
+
+* '''0.3.19''' (2026-12-11): Public form. References that a reader outside the project cannot open are removed: the reference implementation is named one way, with its repository, branch and commit stated once, and statements about it are in the present tense. Limits that were stated as one author's own work now read as not independently reviewed. No rule, number, byte value or reason string changes.
+* '''0.3.18''' (2026-12-11): '''Text checked against the reference implementation.''' The weight in the fee limit is stated: the entry transaction alone in an entry, the transaction and its proof transaction together in a release, a veto and a confirmation. The place of a fee-only input is stated by the first-satoshi inequality, and the sentence that let it stand at any position is removed. A table gives every reject reason of an entry, <code>qsave-recovery-entry-value-moved</code> among them. The pay-to-anchor script is given by its four bytes. Fee-only inputs in a release: the bundle claims every input after the recovery inputs and those alone, and a post-quantum-native or pay-to-anchor input is refused there. The witness of the proof transaction: the record kind values, the first bytes that tell a record item from a chunk item, and the exact profile that is refused. The reasons for a record in both places and for another encoding are corrected to <code>malformed-qsave-recovery-record</code>. The claim certificate has its byte layout for versions 3 and 4 and its binding tag. "Amounts of a release on evidence, as built" states the two shares, their rounding and the fee of the completion. The largest source descriptor is 110,060 bytes. '''Known limits of the reference implementation''', each an open item: a coin whose executed path exceeds 100,000 bytes enters recovery and has no release route, which the earlier text gave for a Taproot leaf alone; and a factorless coin of zero value has no valid entry.
+* '''0.3.17''' (2026-12-10): '''Text brought to the reference implementation.''' Three rules of an entry are stated as built: every factorless input of one entry spends the same script; the first-satoshi rule, <code>P - Q < o</code> for every factorless input; and a pay-to-anchor input or output in an entry is refused, the refusal of the input being the reference implementation's choice and proposed. A release on evidence pays 2 to 8 claimants under a version 4 certificate, with the state forms <code>04</code> and <code>05</code>. A release by the owner or by the pool may hold fee-only inputs after its recovery inputs. Owner release by the seed-derivation proof is admitted, and the "proposed" label is removed. '''Ruled, not yet implemented''', each marked so: one anchor output on an entry; a release record limit for any Taproot leaf that fits in a block; the first satoshi of a recovery output under two satoshis; a dividing output on a release; and the change of the pool's keyholders, with its ruled settings, in a new subsection. '''Known limits.''' A new section, "Assets carried by a coin", states what the entry and release rules keep, the fee tail, and the four sealed-token cases with what each holder should do. A Taproot leaf above 100,000 bytes can enter recovery in the reference implementation and has no release route there. '''Consistency.''' The exact-transaction digest and the claim certificate state the witness form and the fee-only inputs; the Lightning requirement states that the certificate form for a division is built; performance figures, eight security considerations and seven test-vector lines are added, and two test-vector lines are brought to the one-script rule.
+
+* '''0.3.16''' (2026-12-10): '''Text brought to the reference implementation.''' Fee-only inputs are built, and the paragraph that left the layout TBD is replaced by the layout as built, read from the code and its tests: the fee-only inputs are the inputs the factor bundle claims; each is held to every rule of a normal spend; they may stand anywhere among the inputs; recovery output <code>k</code> is that of the <code>k</code>-th factorless input; the record carriers follow, and the carrier output of the pair is last; a factorless input pays at most <code>cap / n</code> with <code>n</code> counting every input, and the limits of the whole transaction are unchanged; no hash changes. The reason for the rule is stated in one sentence. Two limits that the ruling does not reach are stated as found, each awaiting a ruling and not built: a bare non-standard script spent with a signature in its scriptSig cannot enter recovery, and a recovery output whose source descriptor exceeds about 3 kB has no release route. '''Consistency.''' The entry-transaction list names the fee-only form, and the sentence on the place of the record carriers states the carrier output of the pair. Two security considerations and two test-vector lines are added.
+
+* '''0.3.15''' (2026-12-10): '''Term (ruling of 10 December 2026).''' The word for the end of registration is retired in the text a person reads, because it suggests a deadline for coins and no coin is lost at that height. The text now reads "advance registration ends", "registered in advance" and "the advance registration end height", and the glossary entry is renamed. One sentence is added to the owner path: nothing is lost when advance registration ends. Earlier changelog entries are left as written. '''Text brought to the reference implementation.''' Shape of an entry: both forms are built; the second form is stated as built, with the count and order of the outputs, the limit on value, the limit <code>cap / n</code> on each input's share of the fee, which is proposed, the per-source record from which each output's script is derived, and the cost; the sentence on <code>source_item_allocation_hash</code> states that the second form is built without the field. Owner release of a pending output is built: a shipping profile requires the switch, and the profile hashes that changed are named. '''Rulings.''' Mover commitment: the mover of a coin to recovery may set the entry's nonce to a hash commitment to the mover's own SLH-DSA key, and later prove the move with a signed claim; the construction is that of the reference implementation's test wallet; the transfer pays the mover nothing and payment is outside consensus. Fee-only inputs: a transfer to recovery may include inputs that already carry a valid second factor and produce no recovery output; being built, with the layout TBD. Test vectors are added for the fee share and the mover commitment.
+
+* '''0.3.14''' (2026-12-10): '''Rulings.''' Shape of an entry: one input and one recovery output, or several inputs that each pay their own recovery output at the same position for their full value less their share of the fee, with the reason; the text on grouped items and allocation is replaced. The first form is being built and the second is designed and being built; the fee share and the reference implementation's encoding of the second form are TBD. Owner release of a pending output: an owner with a valid automatic factor can take a coin back while a release is pending, the pending release is cancelled, and a deployment profile requires the rule; it is being built, and the bullet that left it open is removed. '''Consistency.''' The Non-Goals line that named a charity now states that a recovered coin is held. Test vectors are added for the rows above.
+
+* '''0.3.13''' (2026-12-09): The normative text is brought to the reference implementation where the reference implementation's behaviour is the rule, and to the rulings of the evening of 9 December 2026. '''Rulings.''' Recovered coins are held: the public-good disposition is removed from the boundary list, the release classes, the policy text, the list of dispositions, the rationale and the glossary; "Public-good treatment" becomes "Held for the owner", which states that a recovered coin is held and not disposed of. The reference implementation still accepts the public-good disposition value, and its removal is a build item. Registered commitment: the rule that a release by seed proof name the <code>Cx</code> of a registered record is withdrawn, so the node has no expected commitment and the text says so. '''Text brought to the reference implementation.''' The witness script as the reference implementation builds it, with its push sizes. Two more load refusals of a control structure. The excluded-veto field of a pending output. The other veto settings of the test profile. How a node recognises a recovery input. A delayed release over the rate limit is invalid when made. The classes of script a release may pay. The height used for a recovery output still in the mempool. What the release message holds and how it binds the profile. No entry of the emergency deployment covers several items with one proof. The policy table as built, with five fields. The widths in the exact-transaction digest. The claim certificate as built, and what its hash commits. A release is timed from the creation height, and the certificate carries no height. Reference values for the recovery magic, the test control structure and the test classes. The suite is described as four drafts in the emergency deployment and a fifth outside it.
+
+* '''0.3.12''' (2026-12-09): Statements about the reference implementation brought up to date. No rule of this proposal changes.
+
+* '''0.3.11''' (2026-12-09): '''Control structure''': the two groups that both sign every release, with their diagram and script, are replaced by the control structure as profile data: groups with thresholds, levels with delays, veto holders, the Profile S entry they sign under; the four kinds of recovery output; release on evidence, with the signers taken from the classical signatures and a Profile S signature from each; the pending output; completion by any party to the signed destination and amount; the veto that returns a coin to recovery and can do nothing else; the rate limit as an optional profile value. Thresholds, delays and counts are TBD. '''Captured veto holder''': a veto lapses unless a second holder confirms it within a confirmation period, a profile value; its known cost is stated in Security Considerations. '''Recovery outputs where the rule is not in force''': a spend of a recovery output requires a release record from <code>optional_height</code>, and the property on a non-enforcing chain is stated. A spend with classical signatures and no Profile S authorization is invalid and leaves the output unchanged, replacing the sentence that it is redirected. '''Carrier''': authorizations and the owner's factor travel as witness data in the proof transaction; the open point on the release carrier is removed. '''Owner release by seed proof''': stated as proposed, with no expected commitment. '''Recovery address''': how a wallet computes it, and the whole profile published before activation. '''Parameter set''': SLH-DSA-SHA2-128s. '''Lightning''': requirements on the profile and the recovery policy, with a cross-reference. Reserve, claim certificate, provisional release, performance figures, security items, test vectors and glossary brought to the same structure.
+
+* '''0.3.10''' (2026-12-08): Revised to the rulings of 8 December 2026 on the control of the recovery pool and to the builds as they stand on that date. '''Pool control''': a recovery output is covered by the same second factor as every output; a release may pay to a BIP 360 output when that type exists; a release on evidence pays a pending output; any one of several veto holders may veto during the delay; a veto returns the value to recovery and can do nothing else; a veto cannot be overridden. The group arrangement, the thresholds, the delays, the number of veto holders and the rules for a captured veto holder and a captured group are open profile values, marked TBD. '''Exact-transaction digest''': added as the reference implementation builds it, and the claim certificate's template hash defined as that digest. '''Owner path''': recorded two open points, the carrier of a release proof and the origin of the commitment a node expects for an unregistered source. '''Security''': stated that a recovery output is spendable by anyone on a chain where the rule is not in force, the two consequences, and the open option of requiring a release record from the optional height. Stated that a multisignature second factor is being specified.
+
+* '''0.3.9''' (2026-12-07): Revised to the rulings of 29 November and 5 and 6 December 2026. '''Owner release''': removed the destination relation in full. An owner's release needs no proof that the destination belongs to the same wallet; the owner's automatic factor signs the exact release transaction, outputs included, in a message that binds the spent recovery outpoint and the recovery identifier, and that is the whole authorization. The pre-committed and release-proved establishment routes, the verified-change rule, the same-root rule and the use authorization with a verifier-supplied nonce are removed, with their test vectors. The exit-only rule remains as the restriction on output type. '''Factors''': the owner path accepts the QD5 Profile S signature and the seed-derivation proof; coins with no seed phrase (pay-to-public-key, multisignature, arbitrary scripts) have no automatic factor in the emergency deployment and leave by release on evidence. '''Keyholders''': each recovery address carries QD5 Profile S registrations for its keyholders and a release on evidence is signed with them, using SLH-DSA (FIPS 205) with the parameter set TBD. '''Control structure''': the two 3-of-5 groups are kept as this draft's structure and marked an open deployment value expressed as profile data. '''Deployment''': this proposal activates together with conditional spending and the seed-derivation factor. A registration is read from the node's registration index.
+
+* '''0.3.8''' (2026-09-22): Required source-to-recovery-item allocation for
+  mixed-owner protective entries, with deterministic fee allocation and
+  independent rapid recovery. Retained charity and public-good dispositions as
+  policy-controlled outcomes while stating that lawful beneficiary status and
+  continuing owner claims remain outside consensus.
+
+* '''0.3.7''' (2026-08-13): Changelog and header hygiene from an audit. Renumbered the second 2026-08-10 entry to 0.3.6a, since two different changes shared one version number. Removed the <code>Created</code> header per BIP 3, which renames that field to <code>Assigned</code> and defines no <code>Created</code>.
+* '''0.3.6''' (2026-08-09): Dropped the entry-attested destination route as a distinct route: authority is now established through the pre-committed route (before the cutoff) or the release-proved route (at release), and the routes and their establishment-route test vectors are stated as two. Resolved the <code>rapid_recovery_delay_blocks</code> contradiction by stating once that the value is set by the activated profile and MAY be zero, consistent with the open-question note that follows.
+* '''0.3.6a''' (2026-08-10): QD4 alignment: the non-goal on watermark byte formats and the acknowledgements now name QD4 as the successor scheme, QD3 as superseded. ''(Recorded under 0.3.6 at the time; renumbered 0.3.6a in 0.3.7.)''
+* '''0.3.5''' (2026-08-09): Removed the history-verified migration references, tracking conditional-spending 0.4.0. Classification is two-class — post-quantum native or unmigrated two-factor-required — with no exception class.
+* '''0.3.4''' (2026-08-09): Header normalization for list submission: title shortened to "Protective-Recovery Outputs and Claim Release" (the previous title exceeded the 50-character limit), Created field added. Abstract count corrected to the five-part suite, the seed-derivation companion named, and the watermark proposal's shortened title adopted in cross-references.
+* '''0.3.3''' (2026-08-08): Consistency corrections from adversarial review of 0.3.2. Scoped the four remaining every-release threshold statements (abstract, design goals, claim certificate, performance) to the governance branch, and disambiguated the compound-factor sentence so it cannot read as an owner-path requirement. Restated the pre-committed route honestly: the registration commits the authority, not the destination; release carries the scheme's compact transaction-bound use authorization (QD4 section 17.1), not zero proof, and a scheme without such an authorization does not feed the route. Scoped the entry-attested route to voluntary entries, since a mandatory entry has no factor to attest anything. Defined the aggregated release transaction: N items, one verified output per item, complete item list bound by the proof, substitution and omission invalid, all-or-nothing on proof failure. Corrected the verification-budget claim: routes differ in what they consume, not in admission — no reserved lane exists. Added per-route positive and negative vectors, fallback, aggregation and cost-boundary vectors.
+* '''0.3.2''' (2026-08-08): Resolved the destination-constraint TBD. The three candidate constructions are recognized as one destination relation — the destination authority is controlled by the same protected root or policy as the original sources — established at three different times: pre-committed before the cutoff, attested at entry through the factor covering the entry, or proved at release, where proofs may be aggregated across a batch of releases. Profiles SHOULD support all three routes, because each serves holders the others cannot: registered holders, unregistered holders present at entry, and owners absent at entry including those whose value was swept in by the universal rule. A holder who fails one route falls to the next; only a holder who can satisfy none is directed to the assessed-claim process. Recorded the verification-budget property: a pre-committed release checks a commitment and remains admissible when proof-carrying releases queue, preserving the value of early registration without gating any owner's recovery on it.
+* '''0.3.1''' (2026-08-05): Recorded that the owner branch does not expire, that a failed owner-path attempt MUST NOT fall through to the governance branch, and that the group keys' long exposure concerns only the governance branch. Opened the question of whether <code>rapid_recovery_delay_blocks</code> should be non-zero at all, since the owner path admits no challenge a delay could serve.
+* '''0.3.0''' (2026-08-05): Authorization assigned by release class. Threshold groups remain required wherever judgment operates: assessed claims, reserves, long-term holds and public-good dispositions. Three candidate destination constructions recorded with the choice left TBD, since the cheaper ones are what make recovery a viable high-volume migration route. Censorship and veto risk narrowed to assessed releases; a destination-constraint failure mode added.
+* '''0.2.2''' (2026-08-02): Moved normative recovery rules under Specification, replaced undefined event language with the cutoff term, replaced the branded recovery domain tag, corrected the companion title, made signer-set activation explicit, disclosed the lack of a rapid-release timeout bypass, and aligned policy and test wording.
+* '''0.2.1''' (2026-08-02): Stated the suite as a separate track from BIP 361 and Hourglass: no sunset, no residual burn, no Hourglass; recovery is perpetual.
+* '''0.2.0''' (2026-08-02): Synchronized recovery entry with universal input classification, added profile and classification commitments, defined rapid owner recovery to a factor-verified change address, added full output-class and mixed-input tests, and normalized the BIP header.
+* '''0.1.0''' (2026-08-02): Initial four-BIP-suite draft.
+
+==Acknowledgements==
+
+This proposal builds on BIP 360's distinction between long and short exposure. BIP 361 and Hourglass are prior art for contrast only; this suite rejects sunsets, residual burns, and Hourglass co-activation. It provides the mandatory, perpetual fallback for every factorless unmigrated input selected by universal conditional spending. It uses QD4, QD3 and other watermarks as evidence inputs without requiring Bitcoin consensus to accept every watermark as an automatic factor.

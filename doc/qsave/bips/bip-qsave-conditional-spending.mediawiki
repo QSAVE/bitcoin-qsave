@@ -1,0 +1,1065 @@
+<pre>
+  BIP: ?
+  Layer: Consensus (soft fork)
+  Title: Quantum Secure Asset Verification & Endowment
+  Authors: James Tagg <james@taggs.com>
+  Status: Draft
+  Type: Specification
+  Assigned: ?
+  License: BSD-3-Clause
+  Version: 0.4.15
+</pre>
+
+==Introduction==
+
+===Abstract===
+
+This document proposes a soft fork protecting every spendable Bitcoin UTXO that remains dependent on classical authorization after a specified enforcement height. It applies BIP 360's full threat model: long-exposure attacks against public keys already visible to an attacker and short-exposure attacks after a conventional spend reveals a public key in the mempool.
+
+The proposal treats the existing Bitcoin script and signature conditions as the first factor. After the enforcement height, every unmigrated input must also provide a consensus-verifiable post-quantum second factor proving either:
+
+a) knowledge of private seed, ancestor or policy-root material that controls the spent output and authorizes the transaction; or
+b) control of post-quantum authority bound to that output by a source-matched quantum watermark that was registered in advance or carried forward by an authenticated successor. ie an OP_return confirming an address or set of addresses is bound to a post-quantum identifier.
+
+The private material is not disclosed. Exact proof relations, encodings, verifiers and resource limits must be activated by consensus.
+
+If every input supplies the required authorization, the transaction may use spender-selected outputs. If any unmigrated input lacks a valid second factor, all spendable value must go to recognized protective-recovery outputs. An activated post-quantum-native path does not require a second factor.
+
+This proposal defines the suite's scope and transaction-state rules. Companion proposals define automatic-factor entries, the seed-derivation direct factor, protective-recovery outputs and a candidate P2MR zk-STARK path. It is a separate track from BIP 361 and Hourglass: it creates no legacy-signature sunset, permanent unspendability rule or throttled classical release.
+
+This proposal does not prevent a Cryptographically Relevant Quantum Computer (CRQC) from recovering a legacy private key. It prevents that key alone from authorizing an unrestricted spend. Without a valid automatic second factor, the value may move only into protective recovery, where the separate claims process may consider authenticated evidence from the original holder, an incapacitated holder or lawful heirs.
+
+===Copyright===
+
+This document is licensed under the 3-clause BSD license.
+
+The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, and MAY are to be interpreted as described in RFC 2119.
+
+===Motivation===
+
+BIP 360 correctly identifies two different quantum risks.
+
+A long-exposure attacker works on public-key material that is already visible. P2PK, reused-key outputs, bare multisignature and Taproot key-path outputs are obvious examples. A short-exposure attacker waits for a holder to broadcast a transaction, extracts the public key revealed by that spend, recovers the classical private key quickly enough to create a conflicting transaction, and attempts to replace or front-run the holder's payment.
+
+The short-exposure problem changes the scope of the response. P2PKH, P2SH, P2WPKH, P2WSH and P2MR can conceal keys or scripts while an output is dormant, but most conventional spends eventually reveal ECDSA or Schnorr public keys. BIP 360 therefore states that Bitcoin outputs are generally vulnerable to short-exposure attacks and that full protection may require post-quantum authorization.
+
+An emergency rule aimed only at public keys already exposed on-chain addresses the first stage of a quantum break, not the full Bitcoin problem. It leaves ordinary holders exposed as soon as they try to move previously concealed coins. It can also create a false distinction between “old vulnerable coins” and “ordinary safe coins” when the difference may last only until broadcast.
+
+This proposal supplies universal node-level protection. A post-quantum proof derived from wallet seed or private ancestor material distinguishes the wallet holder from an attacker who recovered only one classical child key. A quantum watermark registered in advance can supply a similar distinction for imported keys, non-standard custody arrangements, institutional policies, and wallets that committed a separate post-quantum authority before advance registration ends. Nothing is lost when advance registration ends: an owner who has not registered spends by the seed proof where it applies, or recovers the coin via recovery, and that claim does not expire.
+
+Where neither form exists, consensus does not guess who owns the coin. It denies the first-factor signer an arbitrary beneficial destination and permits only protective redirection. The separate recovery proposal then governs claims and release.
+
+Early P2PK outputs commonly associated with Satoshi are an important example. A classical signature made with a quantum-recovered key cannot send such an output to an unrestricted destination. If the claimant has no activated automatic factor, the value can enter only protective recovery. Satoshi, an heir or another claimant may then present authenticated evidence through the separate claims process; this BIP does not ask Bitcoin nodes to decide that claim.
+
+===BIP 360 threat model and the scope of this proposal===
+
+The following distinction is normative for scope:
+
+{| class="wikitable"
+|-
+! Output condition
+! Long-exposure position before spend
+! Short-exposure position during a classical spend
+! Rule after enforcement
+|-
+| Public key already exposed
+| Vulnerable
+| Vulnerable
+| Second factor or protective recovery
+|-
+| Public key or script concealed by a hash or Merkle root
+| Better protected from on-chain long exposure
+| Generally vulnerable when the spend reveals a classical public key
+| Second factor or protective recovery
+|-
+| Activated post-quantum-native authorization path
+| Protected according to its activated assumptions
+| Protected according to its activated assumptions
+| Native post-quantum rule; no redundant factor
+|-
+| Unknown or unclassified spend path
+| Not safely known
+| Not safely known
+| Default to second factor or protective recovery
+|}
+
+Age, dormancy, address prefix, coinbase origin, apparent address hygiene and absence from a public “at-risk” list are not consensus exemptions.
+
+==Design==
+
+* Protect all spendable Bitcoin value that remains dependent on pre-quantum authorization after the enforcement height.
+* Apply one fail-closed default rule to existing and future output types.
+* Preserve every existing Bitcoin consensus condition as factor one.
+* Require every second factor to bind the spent authority to the exact transaction.
+* Restrict a first-factor-only spend to protective recovery and limit its fee.
+* Treat a classical signature made with a quantum-recovered private key as the first factor only, not as unrestricted authorization.
+* Prevent a factorless early P2PK output from paying an unrestricted destination; it may enter only protective recovery.
+* Preserve that recovery path indefinitely rather than imposing a signature sunset.
+* Make transaction validity depend on blockchain data and consensus-pinned cryptographic rules, not on mutable websites, private legal evidence or discretionary institutional decisions.
+* Do not activate the soft fork until upgraded nodes can correctly classify every existing input type covered by the proposal and validate its applicable post-quantum-native, automatic-factor or protective-recovery path. Unknown input types must default to protective treatment rather than bypass the rule or become permanently unspendable.
+
+===Non-Goals===
+
+* This document does not standardize complete factor or recovery formats; the companion proposals do so.
+* It does not treat a timestamped hash, brand name or application registration as authorization.
+* It does not require disclosure of a wallet seed, extended private key or other secret.
+* It does not decide lawful ownership.
+* It does not prevent a CRQC from recovering a classical private key; it limits what that key alone can authorize.
+* It does not treat P2MR as short-exposure protection when its executed path relies on a classical signature.
+* It does not establish absence of off-chain exposure from blockchain history.
+* It does not implement BIP 361, a signature sunset, residual burn or Hourglass release.
+
+===Terminology===
+
+'''First factor'''
+
+Every existing consensus condition governing an input, including Bitcoin Script and any required ECDSA or Schnorr signatures.
+
+'''Post-quantum-native path'''
+
+An executed authorization path whose activated consensus rules do not rely on the elliptic-curve discrete-logarithm assumption and whose complete security and resource profile is listed in the active post-quantum-native registry.
+
+'''Unmigrated input'''
+
+Any spent input that is not being authorized through a post-quantum-native path. This is the default classification after enforcement. An input does not become migrated merely because its public key was previously hidden.
+
+'''Knowledge asymmetry'''
+
+Something the rightful holder knows, or can prove knowledge of, that a quantum attacker cannot compute or guess from the information a quantum break makes available. BIP 361 uses the same term for the property its rescue protocols rest on: an "asymmetry of knowledge between a quantum attacker and the authentic coin-holder". Every automatic factor in this proposal is an instance of it, and where no asymmetry exists no consensus rule can distinguish an owner from an attacker — which is why such an input goes to protective recovery rather than being rejected or burned.
+
+'''Direct seed/root factor'''
+
+A post-quantum proof of knowledge of private wallet-seed, extended-private-key, account-root or script-policy-root material that derives or controls the spent output and authorizes the exact transaction. “Seed” in this document includes a qualifying private ancestor or policy root where the activated proof statement uses one. The secret itself is not published.
+
+'''Quantum watermark factor'''
+
+A factor based on a commitment anchored before advance registration ends or carried forward by an authenticated successor transaction. Its activated reveal-and-verification rule binds the spent asset to seed-derived, source-authorized or independently post-quantum authority and proves authorization of the exact transaction.
+
+'''Seed- or source-matched'''
+
+A cryptographically verified relation showing that the factor authority belongs to the wallet derivation, key set or script policy controlling the spent output. A claimant-selected post-quantum key with no verified relation to the source is not source-matched.
+
+'''Automatic second factor'''
+
+A direct seed/root factor or quantum watermark factor that every validating node can verify under a consensus-pinned algorithm without an external judgment or oracle.
+
+'''Normal spend'''
+
+A transaction in which every unmigrated input satisfies its first factor and one activated automatic second factor. Subject to all other consensus rules, the spender may select the spendable outputs.
+
+'''Protective-redirection spend'''
+
+A transaction whose first-factor rules succeed but in which at least one unmigrated input lacks a valid automatic second factor. In such a transaction, every output carrying spendable bitcoin must use a recovery script specified by the active protective-recovery profile. Ordinary payment and change outputs are forbidden. The transaction may contain only those provably unspendable data outputs expressly permitted to carry recovery metadata.
+
+===Transaction state model===
+
+For a transaction <code>tx</code>, upgraded nodes first perform ordinary Bitcoin validation. This proposal never turns a transaction that fails its original Bitcoin conditions into a valid transaction.
+
+After the first factor succeeds, upgraded nodes classify every spent input. The default is <code>UNMIGRATED_TWO_FACTOR_REQUIRED</code>. An input is <code>POST_QUANTUM_NATIVE</code> only when its executed path matches an activated registry entry. An input that spends a pay-to-anchor output, whose scriptPubKey is exactly the four bytes <code>51 02 4e 73</code>, holds no key and is outside the second-factor scope (see "Universal input scope"). Every other spendable input takes the default, whatever its script class, its age or its origin.
+
+{| class="wikitable"
+|-
+! Input classification
+! Required authorization
+! Permitted outputs
+|-
+| Post-quantum native
+| Activated native post-quantum path
+| As permitted by that path and ordinary consensus
+|-
+| Unmigrated, valid automatic factor
+| First factor AND second factor
+| Normal spender-selected outputs
+|-
+| Unmigrated, no valid automatic factor
+| First factor AND protective-recovery rules
+| Recognized protective-recovery outputs only
+|}
+
+If any input requires protective redirection, the entire transaction is a protective-redirection transaction. Wallets SHOULD NOT combine protected, native and recovery-only inputs when doing so would unnecessarily place protected value into recovery.
+
+'''Coverage by kind of coin.''' The table below lists 25 kinds of coin, four vault designs built from existing script among them, and states for each what the reference implementation does today. Every kind is under the universal rule, so a party who holds a recovered classical key and no second factor cannot pay any of them to an output of that party's choosing. "Either factor" means the seed-derivation proof or the registered route. "Registered signing keys" means the registered route alone, with a key registered before advance registration ends. "Via-recovery" means the coin is sent to protective recovery and the owner claims it there.
+
+{| class="wikitable"
+|-
+! Kind of coin
+! Safe from theft
+! How the owner spends in the reference implementation today
+|-
+| P2PK: early pay-to-public-key
+| Yes
+| Via-recovery
+|-
+| P2PKH: legacy
+| Yes
+| Either factor
+|-
+| Bare multisignature
+| Yes
+| Via-recovery
+|-
+| Bare script, other
+| Yes
+| Via-recovery. A bare non-standard script spent with a signature in its scriptSig cannot yet enter recovery (note 1)
+|-
+| P2SH multisignature
+| Yes
+| Registered signing keys, one for each signer
+|-
+| P2SH, other script
+| Yes
+| Via-recovery
+|-
+| P2SH-P2WPKH: wrapped SegWit
+| Yes
+| Either factor
+|-
+| P2SH-P2WSH multisignature
+| Yes
+| Via-recovery
+|-
+| P2SH-P2WSH, other script
+| Yes
+| Via-recovery
+|-
+| P2WPKH: native SegWit
+| Yes
+| Either factor
+|-
+| P2WSH multisignature
+| Yes
+| Registered signing keys, one for each signer
+|-
+| P2WSH, other script: time locks, HTLCs, vaults
+| Yes
+| Via-recovery
+|-
+| P2TR, key only
+| Yes
+| Either factor
+|-
+| P2TR with script leaves
+| Yes
+| Registered signing keys, where the output was registered by its main key; the key path and the leaf paths then both work. Otherwise via-recovery
+|-
+| P2TR where the owner cannot sign with the main key
+| Yes
+| Via-recovery
+|-
+| P2TR with a shared main key (MuSig2, FROST)
+| Yes
+| Registered signing keys, with the registered key held in one wallet. Otherwise via-recovery
+|-
+| P2MR (BIP 360) with a classical leaf
+| Yes
+| Via-recovery. BIP 360 is not active
+|-
+| Coinbase outputs
+| Yes
+| As for the script the output pays to
+|-
+| Lightning channels
+| Yes
+| A close before enforcement; a cooperative close with the registered signing keys of both partners; or a transfer signed in advance, then via-recovery. A running channel cannot keep operating (see "Lightning channels")
+|-
+| Federation and bridge coins: Liquid and others
+| Yes
+| Via-recovery
+|-
+| Unknown and future output types
+| Yes
+| Via-recovery
+|-
+| Espresso vault, SegWit form (PQSB in P2WSH)
+| Yes
+| Via-recovery. The vault's own script is not tested through the reference implementation; a P2WSH script of 2,700 bytes, the size of this form, entered recovery and was released by the pool through a node (note 2)
+|-
+| Espresso vault, legacy form (PQSB bare script)
+| Yes
+| Via-recovery. The vault's own script is not tested; a bare script of 9,987 bytes spent with a <code>SIGHASH_ALL</code> signature in its scriptSig entered recovery and was released by the pool through a node (notes 1 and 2)
+|-
+| Fireblocks vault (PQB bare script)
+| Yes
+| Via-recovery. The vault's own script is not tested; the same bare-script case has its shape (notes 1 and 2)
+|-
+| StarkWare vault (QSB bare script)
+| Yes
+| Via-recovery through the fee-only-input form. The mined script, with three of its 9,923 bytes changed, entered recovery behind four fee-only inputs and was released by the pool through a node (notes 1 and 2). A real spend with its three puzzles solved for a transfer to recovery has not been made
+|}
+
+Note 1. The source descriptor of a bare non-standard script has the marker path and leaves out the scriptSig, so a spend whose scriptSig holds a signature over the outputs enters recovery (ruling of 10 December 2026). Note 2. A release record or claim certificate above 3,200 bytes travels in the witness of the proof transaction, up to 200,000 bytes, so a large source is released (same ruling). The Protective-Recovery Outputs proposal states both rules, and two limits that remain in the reference implementation: a coin whose executed path exceeds 100,000 bytes enters recovery and has no release route there, and a factorless coin of zero value has no valid transfer to recovery. Note 3. A pay-to-anchor output holds no key and is outside the second-factor scope; it is spent with no factor (see "Universal input scope"). The table has no row for it.
+
+'''Direct spending for every script.''' A rule is admitted that gives the owner of every script a direct spend where the owner registered in advance (ruling of 10 December 2026). The Quantum Watermarks and Automatic-Factor Registry proposal states it under "Direct spending for every script (admitted; not yet in the reference implementation)". The rule is outside the reference implementation and is enabled on no shipping profile, and the table above does not count it.
+
+===Authorization model===
+
+A CRQC that recovers one ECDSA or Schnorr private key has learned the classical authority for one path. It has not necessarily learned the wallet seed, a hardened private ancestor, an independent policy root or a separately committed post-quantum secret. A direct factor proves both relations:
+
+<source>
+private_seed_or_root --activated derivation/policy relation--> spent output authority
+private_seed_or_root --activated PQ authorization relation--> exact transaction
+</source>
+
+The proof statement MUST account for BIP32 compromise relationships. In particular, a factor MUST NOT claim independence where a disclosed extended public key combined with a recovered non-hardened child private key permits recovery of the asserted parent private key. Each activated mode must state the protected ancestor, hardened boundaries, permitted derivation paths and known failure cases.
+
+Imported keys, non-HD wallets, institutional scripts and older custody systems may not have a usable seed-derivation proof. Before advance registration ends, such a holder can commit a separate post-quantum authorization and bind it to the source through a complete watermark scheme.
+
+A consensus-valid watermark must prove more than the existence of a hash. It must establish that the record was registered in advance or anchored by an authenticated successor, bind the record to the source authority and prove that the committed post-quantum authority authorized the transaction. Candidate schemes receive no authority from their names; only an activated registry entry can make one a consensus factor.
+
+The enforcement height changes what an unmigrated input may do; it does not make the input permanently unspendable. At any later height:
+
+* a holder with a valid seed/root or activated watermark factor may make a normal spend;
+* a coin spent through a post-quantum-native path may use that path; or
+* a signer with only the first factor may redirect the value into protective recovery.
+
+Protective recovery remains available in perpetuity. Classical first-factor authority alone receives neither an unrestricted nor a throttled beneficial spend path.
+
+==Specification==
+
+===Deployment profile===
+
+An activation proposal MUST fix one QSAVE deployment profile containing at least:
+
+<source>
+profile_version
+network_id
+activation_id
+optional_height
+enforcement_height
+watermark_cutoff_height
+scope_mode = UNIVERSAL_UNMIGRATED
+post_quantum_native_registry_hash
+automatic_factor_registry_hash
+mandatory_factor_policy_hash
+recovery_profile_hash
+carrier_format_id
+maximum_recovery_fee_rate
+maximum_recovery_absolute_fee
+consensus_cost_table_id
+test_vector_suite_id
+</source>
+
+The reference encoding appends one further byte, <code>optional_stage_mode</code>, when its value is not zero. The value zero is the rule of this proposal and adds no byte, so a deployment profile encodes the sixteen fields above. A deployment profile MUST use the value zero.
+
+Unknown, missing or locally substituted profile values MUST fail closed. A profile change that alters transaction validity requires a new consensus deployment.
+
+<code>optional_height</code> is the first height at which upgraded wallets may produce factors. From that height a factor carrier that a transaction carries is held to every rule of this proposal by consensus, and a spend of a protective-recovery output requires a release record (see "Optional stage"). A transaction that carries no factor is not required to carry one below <code>enforcement_height</code>. <code>enforcement_height</code> is the first height at which universal classification and the factor-or-recovery rules affect block validity.
+
+The byte encodings and initial values of these fields are '''TBD''' and MUST be fixed before activation. The reference implementation encodes the fields in the order above at fixed widths and hashes them under the tag <code>QSAVE/deployment-profile/v1</code>; that encoding is '''proposed'''.
+
+The automatic-factor registry MAY contain entries whose activation mode is
+<code>OPTIONAL</code>. An optional entry may authorize a normal spend when the
+holder supplies it, but its absence does not make that entry mandatory for
+every source class. A later consensus deployment MAY mark an entry or
+source-class mapping <code>MANDATORY</code> through the
+<code>mandatory_factor_policy_hash</code>. That marking uses the same consensus
+deployment process as the base two-factor rule. It MUST state the affected
+source classes, accepted replacement factors, and the recovery consequence for
+inputs that satisfy no remaining mandatory factor. A wallet MUST NOT describe
+an optional QD5 registration as required until such a policy is active.
+
+In the emergency deployment every entry of the automatic-factor registry is <code>OPTIONAL</code>, and the reference encoding of <code>automatic_factor_registry_hash</code> writes that mode for each entry. The encoding of a <code>MANDATORY</code> entry is '''TBD''' and belongs to the deployment that introduces one.
+
+The companion proposals are not incorporated by a mutable document reference. Activation MUST commit to their exact consensus artifacts through <code>post_quantum_native_registry_hash</code>, <code>automatic_factor_registry_hash</code>, <code>mandatory_factor_policy_hash</code>, <code>recovery_profile_hash</code>, <code>carrier_format_id</code>, and the test-vector and cost identifiers. Editing a draft, website, wallet registry, or recovery policy after activation cannot change transaction validity.
+
+===Post-quantum-native registry===
+
+Each native-path entry has the logical form:
+
+<source>
+native_path_id
+native_path_version
+output_and_executed_path_rule_hash
+authorization_statement_hash
+verifier_id
+verifier_program_hash
+transaction_message_id
+canonical_encoding_id
+cost_table_id
+test_vector_suite_id
+activation_id
+</source>
+
+Every entry MUST state its worst-case verification work and its worst-case peak verifier memory for one proof, and its <code>cost_table_id</code> MUST resolve to a cost for one proof and to the per-transaction and per-block ceilings. The aggregate memory bound is the per-proof figure multiplied by the largest number of that entry's proofs the per-block ceiling admits. The cost table carries no separate memory field. An entry whose verification cost is unbounded, or bounded only for a single proof, MUST NOT be activated.
+
+The entry MUST classify the executed authorization path, not the address family or outer output alone. The security of the path against unauthorized spending MUST NOT depend on ECDSA, Schnorr or another quantum-vulnerable signature. A conventional signature MAY appear as an additional condition, but forging every conventional signature in the path MUST remain insufficient because the post-quantum authorization is independently necessary.
+
+The P2MR zk-STARK proposal supplies one candidate entry. Its opcode, proof profile, leaf construction, transaction message and activation period must exactly match the active entry before a P2MR spend receives <code>POST_QUANTUM_NATIVE</code> status.
+
+===Universal input scope===
+
+For every non-coinbase transaction validated at or above <code>enforcement_height</code>, every spent input is within the universal classification procedure.
+
+The following rules apply:
+
+# an input is <code>POST_QUANTUM_NATIVE</code> only when its executed authorization path exactly matches an active post-quantum-native registry entry;
+# an input that spends a pay-to-anchor output is outside the second-factor scope, as stated below this list;
+# every other spendable input is <code>UNMIGRATED_TWO_FACTOR_REQUIRED</code>;
+# an unknown, future, non-standard or unclassified path defaults to <code>UNMIGRATED_TWO_FACTOR_REQUIRED</code> rather than escaping enforcement;
+# P2PK, P2PKH, P2SH, bare multisignature, bare script, P2WPKH, P2WSH, P2TR and P2MR receive no class-wide exemption;
+# matured coinbase outputs are ordinary UTXOs when later spent and receive no origin-based exemption;
+# provably unspendable outputs cannot be inputs and transactions with no spent inputs require no factor; and
+# the rule applies regardless of the UTXO's creation height.
+
+Script-hash and script-tree outputs MUST be classified from the executed path, not the outer script alone. A P2MR output is not post-quantum native merely because BIP 360 hides its tree root. A P2MR classical-signature leaf remains unmigrated; an activated zk-STARK-only or post-quantum-signature leaf may be native.
+
+BIP 360 is not active, and the post-quantum-native registry of the emergency deployment has no P2MR entry. Until both exist a witness version 2 output is classified with the undefined witness programs: it is in universal scope, it has no automatic factor, and a spend of it is a protective redirection.
+
+'''Pay-to-anchor.''' An input whose spent scriptPubKey is exactly <code>OP_1 &lt;0x4e73&gt;</code>, the four bytes <code>51 02 4e 73</code> of the pay-to-anchor script, needs no second factor and no recovery (ruling of 10 December 2026; '''built'''). The output holds no key. Under Bitcoin's rules today anyone spends it, so it has no owner for a second factor to protect, and a quantum computer adds nothing to "anyone". The reference implementation gives such an input a class of its own, <code>KEYLESS_ANCHOR</code>, by one comparison of the scriptPubKey. The scope of the second factor is computed input by input, and every other input of the same transaction keeps its own rule:
+
+# a transaction with no factor bundle and no entry record is valid when none of its inputs is in second-factor scope, so a transaction that spends pay-to-anchor outputs alone needs no proof transaction;
+# with a bundle, every input in scope needs its claim, and a pay-to-anchor input has none. An anchor input beside a factorless input of another script is refused, in the reference implementation with <code>qsave-recovery-record-missing</code>;
+# a protective redirection MUST NOT spend a pay-to-anchor output and MUST NOT create one (Protective-Recovery Outputs, "Shape of an entry"); and
+# a script that resembles pay-to-anchor stays in scope: another two-byte program, a three-byte program, another witness version, trailing bytes, and the same bytes inside P2SH.
+
+This is the pay-to-anchor part of the ruling on paths that check no signature. The rest of that ruling is proposed work that is not in the reference implementation (registry proposal, "Direct spending for every script").
+
+===Automatic factor claim===
+
+Every unmigrated input may have exactly one logical automatic-factor claim selected from the active registry. A bundle names one proof system, so one registry entry answers every claim of a transaction. A bundle of the registered route MAY hold several claims, each with its own descriptor and factor. A bundle of a seed-derivation entry holds one claim. The bundle MUST preserve a complete, ordered and duplicate-free claim for each required input. The logical claim contains:
+
+<source>
+factor_id
+factor_version
+input_index
+source_binding_mode
+source_binding_public_inputs
+transaction_authorization_public_inputs
+proof_or_signature
+</source>
+
+The Quantum Watermarks and Automatic-Factor Registry proposal defines both direct seed/root entries and source-matched watermark entries. An automatic factor is valid only if:
+
+# its factor identifier and version are activated by the current profile;
+# its serialization is canonical;
+# the source-binding verifier establishes the registered seed/root, source-control or watermark relation to the exact spent output and executed policy;
+# the transaction-authorization verifier establishes approval of the exact transaction;
+# the factor rests on a knowledge asymmetry: it remains independent of anything obtainable from quantum recovery of the first-factor key alone;
+# the proof or signature verifies under the activated verifier;
+# the rule on the end of advance registration and every replay, network and activation rule succeed;
+# verification work stays within the per-transaction and per-block ceilings of the activated cost table, and peak verifier memory stays within the figure that the factor's registry entry states for one proof; and
+# every factor-specific rule succeeds.
+
+An unknown factor identifier MUST NOT authorize a normal spend. A malformed carrier in the reserved QSAVE namespace MUST make the transaction invalid. A transaction that carries a protective-recovery entry record MUST NOT carry an automatic-factor carrier, with one exception: a protective redirection with fee-only inputs, under the paired carrier, carries a bundle whose claims name the fee-only inputs (see "Shape of a protective redirection"). Any other transaction that carries both is invalid. A release from protective recovery with fee-only inputs carries a bundle in the same way, beside its release record or claim certificate (Protective-Recovery Outputs, "Fee-only inputs in a release").
+
+===Direct seed/root factor===
+
+The direct factor's public statement MUST establish, without disclosing private seed/root material:
+
+<source>
+DerivesOrControls(private_root, derivation_or_policy_data, spent_output, executed_path)
+AND
+AuthorizesPQ(private_root_or_derived_pq_secret, pq2f_transaction_message)
+</source>
+
+The first relation MUST terminate in the actual consensus authority of the spent output. Merely deriving an unrelated public key, matching a wallet label, or proving knowledge of any seed is insufficient.
+
+The second relation MUST be post-quantum under the activated security assumptions and MUST bind the complete transaction message. A static proof of seed knowledge that can be replayed does not authorize a spend.
+
+The profile MUST define separate relations for HD wallet roots, account roots, script-policy roots, threshold policies and any other supported mode. An activation MUST NOT require a direct factor for an output class unless its relation and verifier are implemented and tested. Every output class in universal scope MUST also have a tested protective-recovery path.
+
+The source-binding relation depends on the actual output and executed path:
+
+{| class="wikitable"
+|-
+! Source class
+! Minimum relation to prove
+|-
+| P2PK
+| The protected private root or policy derives or controls the exact public key in the spent output
+|-
+| P2PKH or P2WPKH
+| The protected private root derives the exact public key whose activated hash construction equals the spent key hash
+|-
+| P2SH or P2WSH
+| The protected root or policy derives or controls the revealed redeem/witness script and the script hash equals the spent output commitment
+|-
+| Bare multisignature or threshold script
+| The protected factor covers the exact key set, thresholds and executed policy; one unrelated wallet seed is insufficient
+|-
+| P2TR
+| The protected factor binds the exact output key or the exact executed script path, according to the activated mode
+|-
+| P2MR
+| The protected factor binds the exact executed leaf and its Merkle relation unless that leaf is already post-quantum native
+|}
+
+An early standalone P2PK coin may have no HD seed or private ancestor distinct from its exposed child key. If its holder cannot produce another activated source-matched factor, the coin cannot make a normal spend under the direct-seed rule; it uses protective recovery. The same result applies to an imported single key that was never bound to a qualifying watermark registered in advance.
+
+In the emergency deployment the activated automatic factors cover single-key outputs of the hierarchical-deterministic wallet families that their registry entries list. No automatic factor is activated for a coin that has no seed phrase behind it: pay-to-public-key outputs, including the early outputs commonly associated with Satoshi; bare multisignature; a P2SH or P2WSH multisignature output whose signers did not each register in advance; and arbitrary scripts. Such a coin is spent into protective recovery and leaves it by release on evidence under the Protective-Recovery Outputs proposal. The coin stays releasable on that route at every later height.
+
+A pay-to-public-key input takes no authorization mode. A claim for such an input is invalid, and the mandatory-factor policy commits no authorization mode for the class. A claim's authorization mode MUST be one that the proof system of its bundle declares, and a claim with another mode is invalid. A node makes both refusals before it verifies any proof. The reference implementation makes them, and refuses an undeclared mode with the reason <code>qsave-unsupported-auth-mode</code>.
+
+A multisignature second factor is admitted for every plain m-of-n P2SH and P2WSH script, which is a script of the form <code>OP_m &lt;keys&gt; OP_n OP_CHECKMULTISIG</code> (ruling of 10 December 2026). Each signer registers one record before advance registration ends, made from that signer's own seed. The watermark and factor-registry proposal specifies the factor under "Multisignature second factor". Every other multisignature shape has no automatic factor.
+
+===Quantum watermark factor===
+
+A watermark factor is valid only under a registry entry fixing:
+
+<source>
+scheme_id
+scheme_version
+record_encoding
+reveal_encoding
+anchor_and_cutoff_rule
+asset_descriptor_rule
+seed_or_source_matching_relation
+post_quantum_authority_relation
+transaction_message_rule
+verifier_id
+verifier_program_hash
+cost_table_id
+test_vector_suite_id
+</source>
+
+Every entry MUST state its worst-case verification work and its worst-case peak verifier memory for one proof, and its <code>cost_table_id</code> MUST resolve to a cost for one proof and to the per-transaction and per-block ceilings. The aggregate memory bound is the per-proof figure multiplied by the largest number of that entry's proofs the per-block ceiling admits. The cost table carries no separate memory field. An entry whose verification cost is unbounded, or bounded only for a single proof, MUST NOT be activated. This requirement applies to automatic-factor entries on the same terms as to post-quantum-native entries: a factor family is admitted on its verification cost, not on its proof size alone.
+
+The watermark record may be an individual commitment or a Merkle-batch root. The reveal MUST prove membership and every source- and transaction-binding relation required by the entry.
+
+A record, registered in advance or made by an authenticated successor, that commits only to a claimant-selected post-quantum key, without a verified match to the source, is evidence for recovery but is not an automatic consensus factor. Conversely, an activated QD4, Project Eleven or other scheme whose full proof establishes source matching and exact-transaction authorization MAY serve as the second factor. QD3, the superseded predecessor scheme, remains evidence for recovery under its exact versions and is not a consensus-factor candidate.
+
+====Registration index====
+
+A node validating a <code>PRE_CUTOFF</code> watermark factor (the build's name for the mode of a record registered in advance) MUST find the registration record in an index that the node itself keeps. The index holds the registration records of every activated watermark scheme that were mined no later than the advance registration end height, <code>watermark_cutoff_height</code> (the build's field name), on the active chain. The node MUST add a block's records when the block connects and MUST remove them when the block disconnects. The index is consensus state. A pruned node MUST keep it, and validation MUST NOT read an optional transaction index or a historical block to find a record.
+
+The watermark and factor-registry proposal states the index as the reference implementation builds it, under "Anchor index": the key and value of an entry, the shape of a record carrier, the place of the index in the chainstate database, its treatment on pruned nodes and in snapshots, and its rebuild. Four of its values are '''proposed''' there and have not been ruled: whether the comparison with the advance registration end height includes that height, the exclusion of authenticated-successor records from the emergency deployment, the acceptance of each of two records for one script, and the refusal of UTXO snapshots.
+
+===Transaction binding===
+
+Every automatic factor MUST authorize a canonical <code>pq2f_transaction_message</code> binding at least:
+
+* network and activation identifiers;
+* the bundle version and the proof-system identifier of the factor's registry entry;
+* all input outpoints, sequences, spent amounts and spent scriptPubKeys;
+* the transaction identifier of the spend;
+* the current input index;
+* all outputs, values and scripts, the carrier output included;
+* transaction version and locktime;
+* fee;
+* the carrier format, through <code>carrier_format_id</code>; and
+* every source-binding public input.
+
+The proof-system identifier selects one registry entry, and through it one verifier, one verifier program hash and one proof shape. The registered route signs <code>TH("QD4/v1/authorization", …)</code> over the entry's factor identifier, the entry's factor version and this message, so both values are under the signature. The seed-derivation proof binds this message through its public inputs hash, which commits the proof-system identifier, the verifier identifier and the proof shape identifier.
+
+The factor bundle travels in the witness of the proof transaction defined below. It is not part of the message, and a factor cannot sign itself. The proof transaction is fixed by the carrier rules: it has one shape and one witness encoding, and it spends the last output of the spend. No two different transactions or carrier layouts may share the same message.
+
+'''Transaction identifier.''' The message for every input MUST commit to the transaction identifier of the spend. The transaction identifier covers every input's scriptSig and leaves out the witness. A spend with a legacy input can otherwise have its scriptSig encoding changed by a third party, such as a relaying node or a miner, which changes its transaction identifier while the outpoints, amounts, outputs and fee stay the same. Without this binding the third party could copy the public bundle into a new proof transaction for the changed spend, and the new pair would be valid. With it, a changed spend fails every factor made for the original. A factor for an input is therefore produced after every scriptSig of the spend is final. For a transaction whose inputs all carry their signatures in the witness, the identifier is fixed before any signature is made. The seed-derivation proof binds the message through its public-input hash, so the binding changes no circuit.
+
+'''Reference message.''' The reference implementation computes the message and adds the transaction identifier. Under the paired carrier the message of an input binds the following: the network, activation and consensus-domain identifiers; the bundle version, the proof system and the aggregation mode; the transaction version and lock time; every input's outpoint and sequence; every spent amount and scriptPubKey; every output, the carrier output included, with the count; for the claimed input its index, outpoint, amount, script, sequence, script type, authorization mode, commitment, policy, descriptor index, aggregate index and metadata hash; and the spend's transaction identifier, which commits to every input's scriptSig. The transaction identifier is hashed after the outputs and before the fields of the claimed input. The fee is bound through the spent amounts and the outputs and is not a field of its own. The carrier format is bound through the consensus-domain identifier. The message leaves out the witness of the spend, and with it the witness transaction identifier. It leaves out the proof transaction, which the carrier rules fix: one shape, spending the last output of the spend. The SLH-DSA factor of the registered route signs this message. The seed-derivation proof binds it through the public inputs hash of its descriptor, which is hashed outside the circuit. The transaction identifier of a P2WPKH or P2SH-P2WPKH input does not depend on that input's signature, so the order of signing and factor production does not matter for those inputs. For a P2PKH input the signature is made first.
+
+'''Test vectors for the message.''' The reference implementation holds 15 vectors with 16 messages for the paired-carrier message, and a generator that recomputes each message and hash with no code of the node. The node's code and the generator agree on every message and hash, and two vectors carry a full SLH-DSA-SHA2-128s signature of 7,856 bytes that the generator's own FIPS 205 verifier accepts. This document lists what the message binds and does not yet state its bytes: the tag <code>QSAVE/v1/spend</code>, the six inner tagged hashes, the order and the field widths are in the reference code and in the header of the generator. Stating that layout here is an open item.
+
+The binding does not cover the witness of the spend, and the message does not state the executed path. A P2WPKH, P2PKH or P2SH-P2WPKH input has one path. For a registered P2TR input the factor authorizes the exact transaction, and a node places no constraint on which Taproot path the input executes: the key path and every script path stay valid as the first factor, as they were before activation (ruling of 9 December 2026). A rule that a registered P2TR input be a key-path spend was rejected, because it breaks backward compatibility. The ruling was confirmed on 10 December 2026. The registry proposal states, under "Executed path of a P2TR input", what follows for an output whose internal key is shared among several parties.
+
+====Witness carrier: the paired proof transaction====
+
+Every factor of the emergency deployment is carried as witness data, at one weight unit per byte, in a proof transaction paired with the spend. The same carrier holds the post-quantum signatures and proofs of the Protective-Recovery Outputs proposal: an owner's release factor, and the signatures of keyholders and veto holders on a release, a veto or the confirmation of a veto. That proposal states which of its records travel this way.
+
+A spend that needs a factor is mined as a pair: the spend, and a proof transaction that holds the factor bundle in its witness.
+
+# '''Carrier output.''' The spend has one carrier output. Its script is a witness program of the reserved version, with a 32-byte program that is a tagged hash of the network, activation and carrier-format identifiers. It MUST have value zero and MUST be the last output. A coinbase MUST NOT have one. An output in the <code>OP_RETURN</code> factor namespace is invalid.
+# '''Spent in its own block.''' A carrier output MUST be spent in the block that creates it, by a proof transaction. A block that leaves one unspent is invalid, so no carrier output enters the set of unspent outputs.
+# '''Proof transaction.''' It has a fixed shape: version 2, lock time 0, one input that spends the carrier output with an empty scriptSig and sequence <code>0xffffffff</code>, and one output of value zero whose script is <code>OP_RETURN</code> followed by the first four bytes of the spend magic. Its witness is the bundle in one canonical encoding; the reference encoding puts the binding data and the proof payload in two items. Without its witness it is 66 bytes. The canonical encoding includes two rules. A claim's <code>script_matching</code> field MUST be absent unless the witness cross-check reads it for the claim's script type, and its Taproot fields MUST be empty unless the claim is a P2TR claim under the script-policy-root mode. The proof payload of descriptor <code>i</code> MUST be payload <code>i</code>. A bundle that breaks either rule is invalid.
+# '''Pairing.''' The spend is valid when its proof transaction is in the same block, at the index immediately after the spend, and the bundle passes every factor check for the spend. A proof transaction before its spend, or separated from it by another transaction, makes the block invalid. The reference implementation keeps a second placement, anywhere later in the block, for its test profile <code>regtest-recovery-v01</code>. A deployment profile MUST NOT select it.
+
+The witness version of the carrier program is a deployment value, pinned through <code>carrier_format_id</code>. Its value is '''TBD''' and waits for the deployment profile's encodings. It MUST be a version that consensus leaves undefined and that no other proposal claims: versions 0 and 1 are defined, and BIP 360 uses version 2 for P2MR. The reference test chain uses 14, and the reference loader refuses 0 to 3.
+
+An output that pays the carrier script and was created before activation is an ordinary output. The carrier rules apply to a carrier output of the block being validated, so a spend of such an older output is classified like any other input.
+
+'''Relay and package policy.''' The following rules are policy and leave block validity unchanged. A node SHOULD admit and relay a spend and its proof transaction together, as a package of one parent and one child. A spend submitted alone SHOULD be refused in a form that lets it be reconsidered with its child, and a proof transaction received alone SHOULD wait for its parent. When a pair fails, a node SHOULD record the failure against the proof transaction and SHOULD leave the spend free to be considered again with another proof transaction. A node SHOULD apply the following exceptions to a recognized proof transaction and to nothing else: input standardness is not applied to its one input; the rule that a transaction creating dust pays no fee is not applied when the carrier output is the spend's only dust; the feerate floor for a single transaction is replaced by the combined feerate of the pair; the flag that discourages upgradable witness programs is not applied to its script check; a replacement package is not refused on the ground that its feerate does not exceed the parent's, while the other replacement rules apply; and it is announced to peers whatever their fee filter. When a proof transaction leaves the mempool for any reason other than a block, its spend SHOULD be removed with it. A block assembler SHOULD place each proof transaction immediately after its spend and SHOULD leave out a spend whose proof transaction is absent or does not fit. The spend pays the fee for both transactions.
+
+'''Carrier output and the dust rule for children.''' The carrier output has value zero, and relay policy treats a zero-value output as dust. Upstream policy for ephemeral dust requires a child of a transaction to spend all of its parent's dust. The proof transaction is the one transaction that may spend a carrier output, so under that policy no other unconfirmed child of a paired spend could enter the mempool: a child that spends an anchor, and an ordinary spend of unconfirmed change, alike. While the paired carrier is in force a node SHOULD therefore leave a zero-value output that pays the reserved carrier script out of the dust that a child must spend. Every other dust output is held to the upstream rule. The exemption is safe for the reason the dust rule exists: consensus requires the carrier output to be spent by the proof transaction in the same block, and the mempool admits a spend together with its proof transaction. It is policy and leaves block validity unchanged. It is '''built''' (ruling of 10 December 2026).
+
+'''Fee bumping through an anchor.''' With that exemption and the pay-to-anchor rule under "Universal input scope", a paired spend is fee-bumped through a pay-to-anchor output under ordinary relay. In a run of the reference implementation with standard relay policy: a registered spend of version 2 with a 240-satoshi anchor output and a fee of 3,000 satoshis was admitted with its proof transaction as a package of two; a child that spends the anchor alone, with no factor, was admitted as a single transaction; a child that spends the anchor and a registered coin of its own was admitted with its own proof transaction as a second package of two, and raised the parent's descendant fees from 3,000 to 63,000 satoshis; and each set was mined in one block with every proof transaction immediately after its spend. The parent itself pays the minimum relay fee for its pair.
+
+'''Known limit: version 3 transactions.''' A paired spend cannot use version 3 relay (BIP 431) in the first release (ruling of 10 December 2026). The proof transaction's version is fixed at 2 by carrier rule 3, and a version 3 transaction may have one unconfirmed child, which must be version 3 and at most 1,000 virtual bytes; an SLH-DSA signature alone is about 1,960. The reference implementation's mempool refuses a version 3 spend with its proof transaction as a violation of that policy, while a block that holds the pair is valid. A zero-value anchor, which relay admits on a zero-fee version 3 parent, is out of reach for the same reason. A parent that pays no fee, sent with its proof transaction and a child in one package, is refused as well, because the proof transaction is no parent of the child. Paired spends use ordinary relay with pay-to-anchor, as above. A version 3 proof transaction, with the relay change it would need, is outside this proposal.
+
+'''Compatibility with nodes that have not upgraded.''' Each rule makes invalid some blocks that were valid, so the construction is a soft fork. To a node that does not know the rules, the carrier output is a zero-value output to an undefined witness version and the proof transaction spends it with an arbitrary witness. An unmodified node, built from the upstream version the reference implementation is based on, was run against an upgraded node. The unmodified node accepted every block that held pairs, reached the same tip and held the same number of unspent outputs. It also accepted a block that the upgraded node refused, in which a spend had no proof transaction. The mempool of an unmodified node was not tested. By a reading of upstream policy, which was not run, such a node relays neither transaction of a pair, so pairs reach miners through upgraded peers.
+
+'''Weight.''' The carrier output adds 172 weight units to the spend. The proof transaction costs 264 weight units for its non-witness bytes and one weight unit for each witness byte. With a proof item of the maximum length the seed-derivation proposal allows for its three original families, a pair weighs 318,938 weight units for a P2WPKH input, 319,253 for a P2PKH input and 319,030 for a P2SH-P2WPKH input. The proof bytes in that measurement were a test double of the stated length.
+
+'''Why the <code>OP_RETURN</code> carrier is not the deployment carrier.''' Bytes in an output cost four weight units each. A seed-derivation proof of about 273,000 bytes then weighs more than a million weight units, over the 400,000 weight-unit standard-transaction limit, and a QD5 Profile S signature of 7,856 bytes costs four times its witness weight. The reference implementation keeps an <code>OP_RETURN</code> carrier for tests of the base rule; a deployment profile MUST NOT select it. Under that carrier the reference message leaves out the spend's transaction identifier, which is a second reason a deployment profile MUST NOT select it.
+
+===Normal-spend rule===
+
+At or above <code>enforcement_height</code>, a transaction may contain spender-selected outputs only when every unmigrated input has one valid automatic second factor and every post-quantum-native input satisfies its native path.
+
+The rule is per input. A transaction whose unmigrated inputs need factors of two registry entries, or two seed-derivation proofs, has no valid form as a normal spend, and a wallet spends such inputs in separate transactions. The verifier MUST establish a complete, ordered, duplicate-free mapping covering every required input.
+
+====Aggregation scope and the cost of migration====
+
+An activated factor entry MAY permit one proof to aggregate the claims of several inputs in the same transaction. The entry MUST define the aggregation relation, input ordering, maximum claim count, proof-size bounds and verification-cost bounds. This BIP assumes neither constant proof size nor constant verification cost; both must be measured for the selected proof system.
+
+This proposal does not define one proof shared by several transactions. Every factor binds the transaction-specific <code>pq2f_transaction_message</code>. A later mechanism allowing transactions to reference a shared aggregate would be a separate consensus change requiring rules for inclusion evidence, data availability, mempool admission, expiry and reorganizations.
+
+Before setting <code>enforcement_height</code>, the activation proposal MUST publish a migration-throughput estimate based on the aggregation model actually activated. If no cross-transaction mechanism exists, the estimate MUST assume transaction-local aggregation only.
+
+'''As built.''' In the reference implementation every claim of the registered route has its own descriptor, its own factor and its own SLH-DSA signature of 7,856 bytes. Each further P2WPKH input adds 272 weight units to the spend and 8,490 to the proof transaction.
+
+'''Ruled, not yet implemented: one signature for a signer's inputs.''' One second signature covers all the inputs of one transaction that open to the same quantum-safe key, multisignature inputs included (ruling of 10 December 2026). The reference implementation has none of it. The design is as follows, and every layout in it is '''proposed'''.
+
+# A signer group is a run of consecutive claims that open to the same SLH-DSA public key. A group has one descriptor, one proof payload and one signature. A signer's inputs stand next to each other.
+# The signature is over the descriptor's proof public inputs hash, which commits the first claim index, the claim count, the root of the group's claims and the root of the group's per-input messages. Each per-input message binds its input index, outpoint, amount, script and commitment, and the spend's transaction identifier. The signer therefore signs an ordered list of inputs, and an input outside the list has no factor from that signature.
+# Each input of the group still opens its own registration to the group's key, and each opening is checked as it is today.
+# The group layout replaces the per-input layout before any public network, and the registry entry's factor version is raised so that a signature made under one rule fails under the other.
+# A sweep of many small coins is a spend with many inputs of one signer and one output. It is a wallet command and needs no consensus form of its own.
+
+The inclusion of multisignature inputs is ruled. Items 1, 4 and 5 are design recommendations and are '''proposed'''.
+
+The note derives, from sizes measured on the reference implementation, that a payment of twenty inputs at one address falls from 176,369 to 17,876 weight units. The cost row for one opening is [TBD] and waits for a measurement. The saving across addresses depends on how keys are shared at registration, which the registry proposal states under "Key sharing at registration".
+
+===Protective-redirection rule===
+
+At or above <code>enforcement_height</code>, if any <code>UNMIGRATED_TWO_FACTOR_REQUIRED</code> input lacks a valid automatic second factor, the whole transaction is a protective-redirection transaction and all of the following MUST hold:
+
+# every input satisfies its original Bitcoin conditions;
+# every output carrying spendable bitcoin uses a recovery script specified by the active recovery profile;
+# the transaction has one of the forms stated under "Shape of a protective redirection", so that each spent source with no second factor has its own recovery item;
+# the transaction carries the canonical recovery record required by the QSAVE Protective-Recovery Outputs proposal;
+# the recovery record commits to every spent prevout and every recovery output;
+# the transaction fee satisfies the recovery fee limits; and
+# every recovery-profile rule succeeds.
+
+Zero-value or provably unspendable data outputs are permitted only when the recovery profile expressly allows their formats.
+
+This rule is independent of output age or script class. It applies to P2PK, concealed-key outputs, classical P2MR leaves, matured coinbase outputs and unknown spend paths alike. A post-quantum-native input does not trigger recovery. It may appear in a mixed transaction, but one factorless unmigrated input still makes every spendable output recovery-only. The shape rule below fixes the inputs and outputs of such a transaction. Since the one-script rule, a protective redirection that holds a post-quantum-native input beside a factorless input of another script is refused, in either order; the reference implementation's unit tests accepted it. Each enters recovery in a transfer of its own script, and the rule has no exception (ruling of 10 December 2026).
+
+From <code>optional_height</code> a transaction that carries a recovery entry record is a protective-redirection transaction and MUST satisfy every rule of this list. Below <code>enforcement_height</code> entry is voluntary: a transaction that carries neither a factor carrier nor an entry record is valid under the first-factor rules.
+
+====Shape of a protective redirection====
+
+A protective-redirection transaction MUST have one of two forms (ruling of 10 December 2026).
+
+# '''One source.''' The transaction has one input and one recovery output. The output holds the input's full value less the fee.
+# '''Several sources.''' The transaction has several inputs and the same number of recovery outputs. The recovery output at position <code>i</code> belongs to the input at position <code>i</code> and holds that input's full value less that input's share of the fee. Each input's value goes whole to its own output, and each recovery output holds the value of one input.
+
+The counts are of outputs that carry value. The zero-value outputs that the recovery profile allows, the entry record among them, stand beside them.
+
+The shape is fixed because a party who holds a cracked key and no second factor can make this transaction. A coin cut into several outputs would leave each piece worth less than the fee of its release, and a recovery output that held two sources would leave neither owner route usable. A transaction in which every unmigrated input carries a valid second factor is a normal spend, and this section places no restriction on it.
+
+Both forms are '''built''' in the reference implementation: the first and the second. The second form is built as follows, for a transaction of <code>n</code> inputs.
+
+# The transaction has exactly <code>n</code> recovery outputs, in input order: recovery output <code>i</code> is the output of input <code>i</code>.
+# Output <code>i</code> holds no more than input <code>i</code>, so no value moves from one input into another's output.
+# The total fee is within <code>cap</code>, the smaller of the two limits of the whole transaction under "Recovery fee rule", computed on the weight of this transaction alone.
+# Input <code>i</code> pays its value less the value of output <code>i</code>, and that amount is at most <code>cap / n</code>, by integer division. Shares may be unequal below that limit.
+# The script of output <code>i</code> holds the source-set hash of its one source.
+
+The entry record keeps its one encoding, and the Protective-Recovery Outputs proposal states the derivation of each output's script under "Shape of an entry". The limit <code>cap / n</code> is the reference implementation's choice and is '''proposed'''.
+
+Three further rules bind every protective redirection (rulings of 10 December 2026). Each is '''built''' in the reference implementation, and the Protective-Recovery Outputs proposal states each in full under "Shape of an entry". A factorless input is an input that the factor bundle does not claim.
+
+# '''One script.''' With more than one factorless input, every factorless input spends the same scriptPubKey. This narrows the second form: coins at several addresses go to recovery in one transfer for each address.
+# '''First satoshi.''' For the <code>k</code>-th factorless input, at input index <code>i</code>, with <code>P</code> the sum of the values of inputs 0 to <code>i</code> − 1, <code>Q</code> the sum of the values of outputs 0 to <code>k</code> − 1 and <code>o</code> the value of output <code>k</code>, the transaction is valid when <code>P</code> − <code>Q</code> is smaller than <code>o</code>. Each coin's first satoshi lands in its own recovery output, and every recovery output holds at least one satoshi.
+# '''Pay-to-anchor.''' The transaction spends no pay-to-anchor output and creates none.
+
+'''Ruled, not yet implemented.''' A protective redirection MAY carry one pay-to-anchor output beside its recovery outputs, so that a transfer signed in advance can have its fee raised (ruling of 10 December 2026). The reference implementation refuses such an output today.
+
+'''Mover commitment.''' Under "Mover commitment" in the Protective-Recovery Outputs proposal, the party that makes the transaction MAY set the entry record's nonce to a hash commitment to that party's own quantum-safe key (ruling of 10 December 2026). The transaction pays that party nothing, and any payment is outside consensus.
+
+'''Fee-only inputs.''' A protective-redirection transaction MAY also hold inputs that carry a valid second factor and pay toward the fee alone (ruling of 10 December 2026). A script whose signatures need the input at a position at or above the number of outputs could otherwise neither be spent nor reach recovery. The form is '''built''' in the reference implementation, under the paired carrier, and is read here from the code and its tests at that commit. For a transaction of <code>n</code> inputs of which <code>m</code> are factorless:
+
+# The fee-only inputs are exactly the inputs that the factor bundle in the paired proof transaction claims. At least one input MUST be claimed and at least one MUST be left unclaimed.
+# Each fee-only input is held to every rule of a normal spend, with a valid automatic second factor over the message of this exact transaction. That factor is what authorizes it.
+# Every input that the bundle leaves unclaimed is factorless. The first-satoshi rule above fixes where a fee-only input may stand: for each factorless input, the value of every input in front of it, less the value of the recovery outputs in front of its own, MUST be smaller than its own recovery output.
+# The outputs are, in order: <code>m</code> recovery outputs, where recovery output <code>k</code> is the output of the <code>k</code>-th factorless input in input order; the record-carrier outputs of the entry record; and the carrier output of the pair, which is last. The transaction has no other output, and a fee-only input has no recovery output.
+# No recovery output holds more than its own input, so all of a fee-only input's value is fee.
+# The total fee is within <code>cap</code>, the limit of the whole transaction under "Recovery fee rule", which is the same as without fee-only inputs. Each factorless input pays at most <code>cap / n</code>, by integer division, where <code>n</code> counts every input.
+
+The Protective-Recovery Outputs proposal states the form in full under "Fee-only inputs", with the reject reasons of the reference implementation and what its tests show. A release from protective recovery MAY hold fee-only inputs as well, after its recovery inputs (ruling of 10 December 2026); that proposal states the rule under "Fee-only inputs in a release".
+
+===Recovery fee rule===
+
+Without a fee limit, a first-factor-only attacker could redirect most of the value to a cooperating miner. A protective-redirection spend is invalid when:
+
+<source>
+fee > maximum_recovery_absolute_fee
+OR
+fee > ceil(transaction_weight * maximum_recovery_fee_rate / 1000)
+</source>
+
+In a protective redirection <code>transaction_weight</code> is the weight of the redirection transaction alone, whether or not it has a paired proof transaction. A release from protective recovery, a veto and a confirmation are held to the same two limits, with <code>transaction_weight</code> the weight of the transaction and of its proof transaction together. Both are read from the reference implementation.
+
+The activation profile MUST fix both integer encodings, units and rounding rules. The reference test profiles use 100,000 sat and 2,000 sat per 1,000 weight units, rounded up. These are test values. Fee sponsorship through separate inputs that carry their own second factor is built as fee-only inputs, in a protective redirection and in a release; the two limits above apply to the whole transaction with them, so fees stay bounded and are no substitute recovery destination.
+
+'''Known limit: the fee tail.''' A coin that pays its own fee into recovery pays it from its last satoshis, up to the limits above. A token that another protocol ties to one of those satoshis goes to the miner with them. This is accepted as a bounded case (ruling of 10 December 2026): the tools of the reference implementation pay fees from separate inputs, and a coin MAY still pay its own fee. The Protective-Recovery Outputs proposal states this, and the cases where another protocol's rules end a token on a coin that goes via-recovery, under "Assets carried by a coin".
+
+===Successor outputs and factor continuity===
+
+A normal two-factor spend MAY create either post-quantum-native outputs or new unmigrated outputs. Any new unmigrated output remains subject to this BIP when later spent.
+
+Wallets SHOULD create post-quantum-native outputs once available. If they create a classical successor, they SHOULD ensure that the seed/root derivation proof covers it or that an activated watermark/factor commitment is created through the already authenticated transaction. A classical signature made after advance registration ends MUST NOT, alone, create a new claim of control held before then.
+
+'''As built.''' In the reference implementation a classical output created after advance registration ends has the seed-derivation factor where it is of a listed wallet family, and has no registered factor. With no unused registered address left, the test wallet returns change to the address the coin came from.
+
+'''Ruled, not yet implemented: committed-key addresses.''' A new coin's own script commits to a hash of an SLH-DSA key, and a spend of the coin shows that key and carries a signature under it beside the ordinary satisfaction of the script (ruling of 10 December 2026). The binding exists from the block that creates the coin, inside its scriptPubKey, so a party who can derive every classical key of the script still cannot change which quantum-safe key the coin names. Three forms are ruled: a single-key P2WSH script, a plain multisignature P2WSH script, and a Taproot output with a commitment leaf. The address a payer sees is an ordinary P2WSH or P2TR address, and a payer does nothing new. No record is anchored and the node keeps no table. The registry proposal states the design under "Committed-key addresses". The reference implementation has none of it, and every encoding is '''proposed'''. "Relationship to BIP 360" states how the form stands beside a native quantum-safe address type.
+
+===Activation===
+
+Activation SHOULD use a staged soft-fork deployment:
+
+# '''Defined''': all factor relations, native-path entries, recovery profiles, encodings and tests are published.
+# '''Optional''': from <code>optional_height</code>, wallets produce factors, watermarks and recovery transactions. A factor carrier that a transaction carries is held to every rule by consensus, and a spend of a protective-recovery output requires a release record.
+# '''Enforced''': universal classification and conditional spending apply to every spent input.
+
+This document deliberately does not assign <code>enforcement_height</code>. The '''Enforced''' stage requires a separate activation deployment with deterministic consensus parameters. External evidence that a CRQC exists or is imminent may motivate that deployment, but it MUST NOT be an input to transaction or block validity.
+
+Activation is signalled. Lock-in happens at fixed heights, and the deployment fails if the threshold is not reached. The reference implementation implements this rule.
+
+The deployment uses version-bits signalling with the state machine of BIP 9. The deployment profile fixes <code>optional_height</code> and <code>enforcement_height</code>; the activation parameters fix the bit, the signalling period, the threshold and the start. The minimum activation height equals <code>optional_height</code>, which MUST be a multiple of the signalling period. The threshold MUST be more than half the period. The reference implementation also has a height switch with no signalling, which is the default of its regression-test chain. A deployment MUST use the signalled mode. <code>optional_height</code> MUST be at least three signalling periods, because a deployment needs one period to start, one to lock in and one to become active. The threshold MUST NOT exceed the period. The activation parameters MUST NOT set a clock timeout. A node MUST refuse to start with parameters that break any of these.
+
+A chain has activated the profile if and only if the version-bits state of its block at height <code>optional_height</code> is ACTIVE, which requires lock-in at least one full period earlier. On such a chain the Optional stage applies from <code>optional_height</code> and the Enforced stage from <code>enforcement_height</code>. On any other chain neither stage ever applies under this profile, whatever is signalled later. There is no separate timeout. A node MUST report a deployment that missed its threshold as failed: its version-bits state is FAILED, a new block template does not set the bit, and the deployment report shows the failure.
+
+The stage of a block is a function of its height and its ancestors. Nodes MUST NOT store an activation flag. After a reorganization each block is judged by its own ancestors, and the mempool is revalidated for the next block.
+
+The values of the bit, period, threshold, start and both heights are '''TBD''' and wait for the deployment's parameters. The reference implementation uses bit 27 with test periods and heights. These are test values. Readiness measurements, cost limits and reference hardware benchmarks are '''TBD'''. Enforcement MUST NOT be proposed until every common output class can be classified, every activated factor can be generated and verified, and every unsupported coin retains a tested protective-recovery path.
+
+'''Block templates.''' The deployment's rule is optional for pool software. A node's <code>getblocktemplate</code> interface MUST list the deployment's rule without the <code>!</code> prefix that BIP 9 uses for a rule the client must understand, and MUST serve a template to a client that does not name the rule. A block that pool software builds from such a template is valid only if it keeps every rule of this proposal, the placement of each proof transaction immediately after its spend included.
+
+====Emergency deployment====
+
+The emergency deployment activates three things at one <code>enforcement_height</code>: this proposal, the Protective-Recovery Outputs proposal, and the seed-derivation automatic second factor through its entry in the automatic-factor registry. A holder with a seed phrase for a supported source family can therefore make a normal spend from the first enforced block. The P2MR zk-STARK proposal is outside the emergency deployment.
+
+The deployment admits two automatic factors. The seed-derivation factor is a direct seed/root factor and needs no registration. The registered route is the watermark factor QD5 Profile S: a 68-byte record, or 80 bytes in the checkable format, commits a hash-based signing key derived from the wallet seed, and the spend is authorized by an SLH-DSA (FIPS 205) signature under that key. The parameter set is SLH-DSA-SHA2-128s. SLH-DSA is named here for what QD5 Profile S itself uses. The post-quantum signature standard for Bitcoin outputs is the subject of BIP 360 and is outside this suite.
+
+'''Reference implementation.''' The reference implementation is at https://github.com/QSAVE/bitcoin-qsave, branch <code>qsave</code>, commit <code>4563d3871d116b7ca41f74492918d3260d5cf78c</code>. Its consensus code is under <code>src/consensus/qsave/</code>. It fixes four values in its shipping profiles, which are <code>regtest-qsave-default-v01</code> (the regtest default), <code>regtest-qsave-lanes-v01</code> and the development-network profile <code>signet-qsave-devnet-v02</code>. The carrier is the paired proof transaction, and a node started with a shipping profile refuses the <code>OP_RETURN</code> carrier. A malformed factor in the Optional stage is invalid by consensus, and a node started with a shipping profile refuses the mode that applies the rules as relay policy. A pool control structure with veto holders must use the confirmed veto of the Protective-Recovery Outputs proposal, with the confirmation period and the counts left as profile data. A registry that holds an entry of a parameter set other than SLH-DSA-SHA2-128s is refused at startup. The test profiles of the reference implementation keep the <code>OP_RETURN</code> carrier and the relay-policy mode, so that the tests of the base rule that need them still run. The reference implementation applies the release-record rule of the Optional stage and offers the optional block-template rule. A node started with a shipping profile refuses at startup a pairing rule other than carrier rule 4. The bundle in a proof transaction's witness has one encoding: a claim field that the witness cross-check does not read is absent, and each descriptor names the proof payload of its own index. A pair or a block that breaks either rule is refused with the reason <code>qsave-bundle-noncanonical</code>. A deployment whose stage gate failed is reported as failed by version bits, by the block template and by the deployment report. A symbol check finds no test-double verifier in the node, the consensus library or the kernel library, and none of the symbols of the staged-proof code that the tests use. Three read-only RPCs serve a wallet outside the node: <code>getqsaveregistry</code>, <code>getqsaverecoveryentry</code> and <code>estimateqsavepair</code>. A command-line test wallet uses them and creates a 24-word seed by default. An entry record carried in the Optional stage is held to every rule of the protective-redirection list. A pay-to-public-key input takes no authorization mode, and a claim's mode must be one its proof system declares. No profile is deployed. A finality certificate that declares the withdrawn public-good disposition is refused with the reason <code>qsave-disposition-not-permitted</code>. The reference implementation holds the following rules of this suite: the fixed shape of a protective redirection; fee-only inputs in a protective redirection and in a release; the release on evidence to 2 to 8 claimants, with the template state forms <code>04</code> and <code>05</code>; the marker path for a bare non-standard script; the witness form of a large release record; owner release by seed proof; the pay-to-anchor rule and the dust-policy exemption for the carrier output; the one-script rule; and the first-satoshi rule. Its test wallet sets a lock time on a transfer to recovery and handles a coin that may carry an inscription or Runes. A full test run passed 214 unit suites and 339 functional tests, with 19 skipped and none failed; the four long seed-proof unit suites were outside that run.
+
+The deployment is planned on the footing that classical keys can already be recovered. No break of secp256k1 has been published. Advance registration ends at its own height, set separately from the activation heights (ruling of 10 December 2026). That height, <code>watermark_cutoff_height</code> in the build, is an open deployment value. The value is [a block height in the past / a height announced ahead of activation]. Whichever is taken, <code>watermark_cutoff_height</code> MUST be lower than <code>enforcement_height</code>, and a node MUST refuse to load a registry that does not satisfy this. The reference registry also states a minimum gap between the two heights, whose value is '''TBD'''.
+
+====Optional stage====
+
+From <code>optional_height</code> the following three rules affect block validity. Both heights therefore change block validity, and both depend on the common activation.
+
+# A factor carrier that a transaction carries is held to every rule of this proposal by consensus. A malformed or invalid factor, a carrier output with no proof transaction, or a proof transaction of another shape makes the transaction invalid, and a block that contains it is invalid. A coin bound to a registration is then protected from the optional height against anyone who has to get a block past upgraded nodes. In a run of the reference implementation, a node in this mode refused an optional-window block that held a malformed carrier, and a node that applied the rules as relay policy alone took the block as its tip, so the two split.
+# A spend of a protective-recovery output requires a release record, as the Protective-Recovery Outputs proposal states under "Spends that carry no authorization".
+# A recovery entry record that a transaction carries is held to every rule of the protective-redirection list. A transaction whose record is malformed, or does not commit to its inputs and outputs, or stands beside an output outside the recovery script, or whose fee exceeds the recovery fee limits, is invalid, and a block that contains it is invalid. A wallet that redirects a coin in the Optional stage therefore leaves it in an output that the release rules recognise.
+
+Below <code>enforcement_height</code> a transaction that carries neither a factor nor an entry record is valid under the first-factor rules, and the redirection of a coin into protective recovery is voluntary.
+
+===Node and wallet behavior===
+
+A conforming full node MUST classify every input, verify its original Bitcoin conditions, recognize only activated paths and factors, verify every source and transaction binding, and enforce recovery destinations and fees when a factor is absent. The same validity rules and deterministic resource accounting apply to mempool, package, mining and block validation.
+
+A conforming wallet MUST derive requirements from node consensus state, finalize the transaction before producing proofs, provide a source-bound authorization for every unmigrated input and never disclose private root material. It must use the canonical recovery template for a factorless transaction and identify normal, optional migration and protective-recovery outcomes to the user. Wallets SHOULD avoid mixed transactions that unnecessarily move protected value into recovery.
+
+====Reference implementation conformance====
+
+A conforming implementation MUST implement the universal state machine. It MUST NOT omit an output class because its current proof format cannot represent it, place a class in mandatory scope without a usable factor or recovery path, treat wallet records as consensus state, accept a placeholder verifier outside regtest, or replace missing-factor recovery with rejection.
+
+Activation tests MUST demonstrate a valid factor or protective-redirection path for each historical and current output class. Unknown classes default to the protected rule.
+
+===Lightning channels===
+
+A Lightning channel holds its coins in a funding output: a P2WSH output of a 2-of-2 multisignature script of the two partners' keys. The partners hold transactions, signed in advance, that spend the funding output and its successors. Once the Enforced stage applies, each of those spends is an unmigrated input under the universal rule. This section states what then happens to a channel, and what a deployment provides so that a channel's coins can be recovered.
+
+'''Cooperative close.''' A cooperative close spends the funding output with both partners' ordinary signatures. With no second factor it can be valid as a protective redirection and in no other form, and a redirection pays the whole channel into one recovery output, so the split between the partners is not recorded on chain. A channel's funding script has the shape that the multisignature second factor covers. If each partner registered a signer record for the funding script before advance registration ends, a cooperative close carries one Profile S signature from each partner beside the two ordinary signatures and is a normal spend that pays each partner. The reference implementation accepted such a close for a 2-of-2 P2WSH output whose partners had both registered. A channel opened after advance registration ends has no registered factor, because the registration index accepts no new record after that height.
+
+'''Transactions signed in advance.''' A commitment transaction, an HTLC-success or HTLC-timeout transaction and a penalty transaction were signed before switch-on with ordinary signatures alone. None carries a second factor, and none can be given a carrier output without changing what both partners signed. Each is invalid once the Enforced stage applies; the reference implementation refused a commitment transaction of this kind with <code>qsave-recovery-record-missing</code>. A partner whose counterparty has gone cannot close the channel alone, and neither can a watchtower. The outputs of a commitment transaction confirmed before switch-on (<code>to_local</code>, the HTLC outputs and the anchors) are scripts with branches and time locks. No factor covers them, so a spend of one is a protective redirection. An HTLC that cannot be enforced on chain in time gives a forwarding node no security for the payment it forwarded.
+
+'''Transfer to recovery, signed in advance.''' Before switch-on the partners sign, together, a transaction that spends the funding output and pays it to a protective-recovery output with its entry record: a protective redirection. A protective redirection needs no second factor, so the transfer stays valid after switch-on, and either partner can then broadcast it alone. The reference implementation shows this by test: a transfer of a 2-of-2 funding output, signed by both partners before switch-on, is broadcast by one partner after switch-on, unchanged, and is mined. The transfer depends on the deployment profile, the registry, the pool control and the fee rules, and on no height. It stays valid while those four are the same at broadcast as at signing. The coins enter protective recovery, and each partner claims a share by release on evidence, presenting the latest channel state as evidence. In the reference implementation a release on evidence pays one destination and a reserve, or divides one recovery output between 2 to 8 claimants and a reserve under a version 4 claim certificate (ruling of 10 December 2026; Protective-Recovery Outputs, "Release to several claimants"). The tools of the reference implementation give a transfer signed in advance a lock time one below the height from which a spend of a recovery output requires a release record, and give no such lock before the node reports the deployment locked in, so partners exchange transfers after lock-in.
+
+A deployment that offers this route to channel holders MUST meet the following requirements.
+
+# The recovery profile MUST be published, and MUST NOT change, before channel partners sign their transfers. A wallet computes a recovery address from the whole profile, the transfer's own source descriptors and a nonce (Protective-Recovery Outputs, "Recovery address"), and a transfer made under another profile is refused.
+# The transfer's fee MUST satisfy the recovery fee limits of the deployment profile. The partners fix the fee when they sign. A protective redirection carries no anchor output in the reference implementation, so the fee of a signed transfer cannot be raised afterwards; one pay-to-anchor output on a transfer to recovery is ruled and not yet implemented (see "Shape of a protective redirection").
+# The deployment MUST announce a period before <code>enforcement_height</code> in which channel holders can close their channels or exchange transfers, and Lightning software MUST be updated during that period to build, sign and keep the transfer. The announcement MUST state that a channel whose partners do neither keeps the risk described below.
+# The recovery policy MUST accept a channel state as evidence for a claim on a channel's recovery item, and MUST state how one recovery item is divided between two claimants. The certificate form for a division is built. The division rule of the policy is '''TBD'''.
+# A partner MUST NOT broadcast a transfer at a height where its node reports that a spend of a recovery output does not yet require a release record. Below that height the recovery output can be taken by anyone (Protective-Recovery Outputs, Security Considerations).
+
+'''Channels never updated.''' A channel whose partners neither closed it nor exchanged a transfer before switch-on keeps the risk. Its funding output can then leave through a transaction that both partners sign after switch-on, which is a protective redirection unless both partners registered. If one partner is gone, the other cannot move the coins. The coins are not burned.
+
+'''What works with the fork alone.''' Three routes need no change to the Lightning protocol. Partners close the channel in the announced period before <code>enforcement_height</code>. Partners who both registered a signing key for the funding script before advance registration ends close cooperatively after switch-on, with both second factors. Partners who exchanged a transfer to recovery before switch-on move the coins into recovery, either one alone. The test shows the third route, and the multisignature factor serves the second. Lightning wallets still have to register the keys, and build, sign and keep the transfer. Under the direct-spend rule that the registry proposal states as admitted, a partner who registered a base key in advance could also spend the outputs of a commitment transaction that confirmed before switch-on, through a derived-key template for per-commitment keys. That rule is outside the reference implementation, and the revocation path is outside the template by design.
+
+'''A running channel needs changes to Lightning software.''' Each state update signs a new commitment transaction and its HTLC transactions in advance, and each of those needs a second factor over its own transaction identifier. The fork alone therefore does not keep a channel running after switch-on. The following changes are '''proposed''' for discussion with Lightning developers. None is built, and none is specified by this suite.
+
+# The <code>commitment_signed</code> message carries one SLH-DSA-SHA2-128s signature of 7,856 bytes over a Merkle root of the second-factor messages of the commitment transaction and of each HTLC transaction, so the added bytes for one update are fixed.
+# At channel open, or in an upgrade of an existing channel, the partners exchange the openings of the records they registered for their channel keys.
+# Commitment and HTLC transactions carry the carrier output, and relay accepts a package of the commitment transaction, its proof transaction and a fee-paying child. In the reference implementation a paired spend of version 2 is fee-bumped through a pay-to-anchor output of non-zero value; a version 3 commitment transaction with a zero-value anchor is a known limit of the first release (see "Known limit: version 3 transactions").
+# HTLC transactions signed with <code>SIGHASH_SINGLE|ANYONECANPAY</code>, which take fee inputs at broadcast, need a form of the second-factor message that binds what those signatures bind. This proposal defines no such form.
+# The revocation branch of the commitment scripts is replaced by a hash lock whose preimage is derived, with domain separation, from the same per-commitment secret, so that a partner who recovers the scalar of a per-commitment point learns nothing that opens the revocation branch.
+# A channel whose funding key is an aggregated key registers that key under a joint record of both partners' second keys, which the direct-spend rule states as designed.
+# Watchtowers store the second-factor signature and the revocation preimage beside the penalty transaction.
+
+The parameter set for the fork is SLH-DSA-SHA2-128s alone. A faster set for channel keys is decided after Lightning developers respond (ruling of 10 December 2026). On a quiet 18-core machine on 10 December 2026, signing at SLH-DSA-SHA2-128s took 69.9 ms and verification 0.0636 ms, each the median of ten runs of the reference measuring tool; the signing figure includes the tool's check of its own signature.
+
+'''Evidence of a channel's state.''' A channel state that carries classical signatures alone can be forged by a partner who can derive the other partner's key: that partner signs a later state of its own making. Such a state is weak evidence for a claim on a channel's recovery item. The answer proposed is that partners exchange post-quantum signed state receipts, before switch-on and at each later update. A receipt is an SLH-DSA-SHA2-128s signature over a tagged hash of the funding outpoint, the commitment number, the two balances and a root of the HTLCs. The recovery policy honours the highest commitment number that carries valid receipts from both partners. The receipt format is '''proposed''', its tag and field encodings are [TBD], and the receipt is not built. The certificate that divides one recovery item between two claimants is built.
+
+==Rationale==
+
+===Relationship to BIP 360===
+
+BIP 360 provides P2MR, a script-tree output without Taproot's exposed key path. It is an important migration destination and improves long-exposure resistance. BIP 360 also states that P2MR alone does not prevent short-exposure attacks when a classical public key is revealed during spending.
+
+This proposal supplies the network-wide rule required by that second part of the problem. It protects legacy outputs, concealed-key outputs and classical P2MR leaves at spend time. A P2MR leaf using an activated post-quantum signature or zk-STARK authorization may instead qualify as post-quantum native.
+
+The two proposals are therefore complementary:
+
+{| class="wikitable"
+|-
+! Proposal
+! Primary function
+! Coverage limit
+|-
+| BIP 360
+| Remove the Taproot key path and permit a concealed script tree
+| Long-exposure protection unless the selected leaf is itself post-quantum
+|-
+| This proposal
+| Require post-quantum authorization or protective recovery for every unmigrated spend
+| Depends on activated factor and recovery profiles
+|}
+
+'''Committed-key addresses and BIP 360.''' The committed-key address stated under "Successor outputs and factor continuity" is ruled and not yet implemented. A reviewer can fairly read it as a quantum-safe kind of output reached by another road, and this document says so first. A coin of that form is spent by an ordinary satisfaction of its script and, beside it, by a signature under a quantum-safe key that the script commits to; forging every classical signature on its path leaves the coin unspent, which is the test this proposal applies to a quantum-safe path. It differs from a native type in where the rule lives. A native type has its own witness version and checks its signature inside script. A committed-key address uses the existing P2WSH and P2TR output types, and the check lives in this proposal's spend rule and its proof transaction. A node that has not upgraded sees an ordinary spend, and on a chain where this proposal does not activate the coin is an ordinary coin with an unused commitment in its script. The form is a bridge: it gives an owner a directly spendable new coin from the first enforced block. It yields to a native quantum-safe address type when Bitcoin adopts one (ruling of 10 December 2026). "Successor outputs and factor continuity" already asks wallets to create native outputs once they exist. The rule by which a profile closes the form to new outputs once a native type is active is [TBD]. The form uses SLH-DSA-SHA2-128s because that is the set the registered route of this suite already uses. It fixes no signature scheme for Bitcoin's output types. That choice belongs to BIP 360 and its successors.
+
+===Relationship to BIP 361 — different track===
+
+BIP 361 is prior art, not a dependency or co-activation target. Its phases prohibit new vulnerable outputs and later restrict legacy signatures, with rescue mechanisms for qualifying coins. Coins that satisfy neither the new authorization rules nor an activated rescue become permanently unspendable.
+
+This suite instead applies an automatic factor or recovery rule whenever an unmigrated input is spent. It defines no destination sunset, legacy-signature sunset or residual burn. It MUST NOT be described as implementing BIP 361 Phase A or Phase B.
+
+{| class="wikitable"
+|-
+! Property
+! BIP 361 track
+! QSAVE track
+|-
+| Sunset
+| Phased restrictions on vulnerable outputs and legacy authorization
+| None
+|-
+| Residual coins with no rescue proof
+| Remain unspendable (burn)
+| Protective recovery in perpetuity
+|-
+| Rescue / second factor
+| Optional protocols deferred to later BIPs; incomplete coverage burns
+| Universal automatic factor or recovery for every unmigrated input
+|}
+
+===Why no activation date is published===
+
+Publishing a distant fixed enforcement height may change the incentives of an adversary holding a quantum capability in reserve by creating a known deadline for using it. This document therefore separates specification of the dormant rule from the later decision to activate it.
+
+That separation does not permit nodes, miners or institutions to choose enforcement independently. A later activation deployment must publish deterministic parameters that every upgraded node applies identically. Conditional spending makes this separation possible because an unmigrated coin does not expire at enforcement: it becomes destination-restricted, and protective recovery remains available without a deadline.
+
+A finite signalling and enforcement window still exists once activation is proposed. During that interval, an adversary has notice that the rule may soon apply. The later deployment should minimize this interval while preserving sufficient time for safe coordination; this BIP does not claim to eliminate it.
+
+===Relationship to Hourglass — rejected===
+
+Hourglass V2 rate-limits classical P2PK spending to reduce supply shock. It does not add post-quantum authorization and does not protect concealed-key outputs during a short-exposure spend.
+
+This suite does not co-activate with Hourglass. A factorless P2PK input follows the same recovery-only rule as every other unmigrated input. An activation profile MUST NOT grant classical first-factor authority a throttled beneficial spend path.
+
+===Why legal evidence remains outside consensus===
+
+Encrypted backups, exchange records, probate documents, court orders and law-enforcement evidence may be strongly authenticated. They are not facts every Bitcoin node can verify from consensus data. They may affect a protective-recovery claim but do not authorize a normal spend under this BIP unless a separate activated cryptographic factor makes every required input deterministic and available to all nodes.
+
+==Performance Impact==
+
+Universal classification adds one deterministic classification step for every spent input. Automatic factors add proof bytes and verification work. Protective redirection adds recovery records and larger output scripts.
+
+The final deployment MUST publish per-factor, per-transaction and per-block cost limits; worst-case proof and malformed-proof benchmarks; UTXO growth measurements; reindex and reorganization results; and initial-block-download results. No consensus limit may depend on wall-clock time or optional local indexes. The registration index defined under "Registration index" is consensus state that every validating node keeps, and it is outside that exclusion.
+
+===Verification work and memory===
+
+A compact proof does not by itself guarantee inexpensive verification. Depending on the proof system, a verifier may reconstruct or read substantial circuit data, causing work and peak memory to scale with the statement. The selected verifier must therefore be benchmarked under normal, maximum-size and adversarial inputs, including initial block download and reorganization workloads.
+
+Every activated factor entry MUST therefore state all of the following. The cost table bounds the first through its cost rows and the third through its per-block ceiling:
+
+* worst-case verification work per proof;
+* worst-case peak verifier memory per proof;
+* aggregate verifier memory when the per-block proof limit is reached simultaneously; and
+* the same figures for malformed and adversarially constructed proofs.
+
+A factor whose verification cost or memory scales with statement size MUST NOT be activated unless those bounds are established at the per-block limit, not merely for a single proof. Small proofs are a necessary but not sufficient condition for consensus admission, and an activation proposal that reports proof size without reporting verifier memory has not established feasibility.
+
+This criterion is independent of transaction size. Weight limits bound what a transaction may carry; this bounds what every validating node must spend to check it. A factor may satisfy the first and fail the second.
+
+===Per-block proof cost ceiling===
+
+The cost table gives every factor a cost in one unit and fixes a ceiling per transaction and per block. A node MUST refuse a block whose total exceeds the per-block ceiling before it verifies any proof in it, and a block assembler MUST keep within it. The ceiling is a deployment value and enters the deployment profile hash through <code>consensus_cost_table_id</code>.
+
+A verifier can fail to reach a verdict for a reason outside the proof, such as want of memory. Such a failure decides nothing about the proof. In relay a node SHOULD refuse the pair as policy. In block validation a node MUST NOT mark the block invalid for it: the reference implementation runs the job again on one thread and, if it still has no verdict, stops with a fatal error and leaves the block neither accepted nor marked invalid (ruling of 9 December 2026).
+
+The reference values are '''not ruled''', with one exception: the Taproot key-path row is ruled (9 December 2026). The reference implementation counts in SHA-2 compressions, the unit of the registered route's verification cost, and converts the seed-derivation proof's measured verify time on one machine to that unit: 50,000,000 for one proof of the P2PKH, P2SH-P2WPKH or P2WPKH family, 100,000,000 for one Taproot key-path proof, a per-transaction ceiling of 100,000,000 and a per-block ceiling of 400,000,000. A block therefore admits 8 proofs of the three original families, or 4 Taproot key-path proofs, or a mix that stays within the ceiling. A release from protective recovery by a seed-derivation proof is charged the row of its proof; a release by another route is charged 2,000 units for each item. By weight a block can hold 14. The figures below were measured on 10 December 2026 on an 18-core machine. A block of 8 proof pairs of the P2WPKH family was accepted by <code>submitblock</code> in 0.150 and 0.177 s with one verification thread and in 0.050 and 0.060 s with eight, in two runs; the node's resident memory peaked at 94.7 and 105.6 MB with one thread and at 59.8 and 76.8 MB with eight. A block of 4 Taproot key-path pairs took 0.097 and 0.128 s with one thread and 0.041 and 0.047 s with eight, with peaks of 81.9 and 87.1 MB and of 60.8 and 60.7 MB. A ninth pair, and a fifth Taproot pair, was refused with <code>qsave-consensus-cost-exceeded</code> before any proof was verified. One proof verified in 14.8 to 21.4 ms for the three original families and in 18.2 to 22.3 ms for the Taproot key path, as each proving test printed it. Two cautions come with the block figures. Each run started at a one-minute load of 8 or less, and the test makes its own proofs just before it times its blocks, so the blocks were timed at a load of 56 to 228. And memory was sampled every 50 ms in runs of 20 to 177 ms, so a peak can be missed. The Taproot key-path row stays at 100,000,000 units as ruled on 9 December 2026; whether the measurement confirms that row is an open item (ruling of 10 December 2026). The final ceiling and the cost of each other factor are '''TBD'''.
+
+Two things in the reference implementation are implementation choices and are outside consensus. It verifies the proofs of a block in parallel, with the same verdict for every thread count. It keeps a cache of proofs that verified, keyed by the profile, the spend's witness transaction identifier and the proof transaction's witness transaction identifier, and records a proof only after it verified; a block of 8 pairs that were already admitted to the node's mempool was accepted in 0.032 and 0.039 s, of which the node's own block-connection step took 0.72 and 0.76 ms, in the same measurement.
+
+==Backward Compatibility==
+
+This proposal is a soft fork. Older nodes continue to validate only the first-factor rules and may accept transactions that upgraded nodes reject. After enforcement, miners and economic nodes that do not upgrade may accept blocks containing invalid owner-directed first-factor-only spends.
+
+Existing UTXOs do not change before enforcement. At enforcement, an existing UTXO spent through a non-native path must provide a factor or enter protective recovery.
+
+Wallets without support cannot make an unrestricted spend from an unmigrated input after enforcement. They require an upgrade or a recovery-capable coordinator.
+
+==Security Considerations==
+
+* '''Universal-scope failure''': an exemption based on address type, age or apparent non-exposure can leave ordinary users vulnerable. Unknown paths default to protected treatment.
+* '''Off-chain exposure''': blockchain analysis cannot disprove xpub, descriptor, PSBT, backup, service-provider or custody-system exposure.
+* '''Weak seed relation''': proving knowledge of a seed that does not derive or control the spent output supplies no authorization.
+* '''BIP32 parent compromise''': non-hardened derivation and xpub disclosure can make an asserted parent factor recoverable from a child private key. Profiles must analyze the exact derivation boundary.
+* '''Garbage watermark''': a timestamped hash without source matching and transaction authorization is not an automatic factor.
+* '''Late registration''': after advance registration ends, a quantum attacker can create classical signatures. New classical evidence cannot be treated as proof of control held before then.
+* '''Recovery-authority substitution''': recovery recognition MUST bind a consensus-pinned profile, not attacker-selected keys.
+* '''Fee extraction''': recovery fee limits prevent value transfer through miner fees.
+* '''Proof stripping''': removing or corrupting a factor MUST make owner-selected outputs invalid; it must not silently convert the same transaction into valid recovery.
+* '''Mixed-input laundering''': one factorless unmigrated input makes the whole transaction recovery-only.
+* '''Denial of service''': proof bytes, verification work, memory and block-wide cost require deterministic limits.
+* '''Commit-reveal liveness''': a commit-and-reveal factor requires the holder to broadcast a commitment, wait the delay, and broadcast the reveal. A dormant holder does neither, so the class does not reach the population that took no prior action and is not present at spend time. The pending commitment is also a public signal for the duration of the delay.
+* '''Pre-enforcement signalling window''': between a public emergency declaration and enforcement, a CRQC-capable adversary has notice and the ordinary incentives to act. Signalling should minimize this interval; it cannot eliminate it.
+* '''Proof censorship''': a mining majority can decline to include factor-carrying transactions. Conditional spending does not defend against majority censorship.
+* '''Deep reorganization''': a reorganization crossing an activation or migration boundary may change which consensus rules apply to affected transactions. The deployment specification and test suite MUST define activation-state rollback and reapplication.
+* '''Chains where the rule is not in force''': the rules of this suite bind on a chain that enforces them. A wallet MUST take the activation stage from its node and MUST NOT derive it from published heights. The Protective-Recovery Outputs proposal states what follows for a recovery output on a chain that does not enforce.
+* '''Malleated legacy spends''': a third party can change the scriptSig encoding of a legacy input and so the spend's transaction identifier. Because every factor binds that identifier, the changed spend fails the factor made for the original, and the original pair stays valid.
+* '''Forged channel state''': a channel state with classical signatures alone can be forged by a partner who can derive the other partner's key, so it is weak evidence for a claim on a channel's recovery item. The proposed post-quantum signed state receipts answer this and are not built (see "Lightning channels").
+* '''Direct-spend rule held back''': the admitted direct-spend rule for every script is proposed work that is not in the reference implementation, and it is held back from the first public release (ruling of 10 December 2026). Two reviews of an experimental implementation found that a party named in a shared script could take the coin through a script record and through release from recovery. Both routes were then closed in that implementation. A deployment profile MUST NOT enable the rule until the open findings on node cost and timelocked releases are fixed and the rule has passed the audit (registry proposal, "Direct spending for every script").
+* '''Pay-to-anchor''': a pay-to-anchor input needs no factor. It cannot carry another input past the rule, because the scope is computed input by input: every other input of the transaction needs its own factor or its own recovery output, and a pay-to-anchor input has no place in a protective redirection.
+* '''Version 3 relay''': a paired spend cannot use version 3 relay or a zero-value anchor in the first release. Software that depends on them for fee bumping uses a pay-to-anchor output of non-zero value under ordinary relay (see "Known limit: version 3 transactions").
+* '''Tokens of other protocols''': a protective redirection keeps each coin's first satoshi in its own recovery output and takes inputs of one script. The fee tail of a coin, and tokens that another protocol seals to a coin, are known limits (Protective-Recovery Outputs, "Assets carried by a coin").
+* '''One signature for many inputs''': the ruled group factor signs an ordered list of inputs. A wallet MUST build that list from its own coins; a wallet that signs a list a coordinator proposes can be made to authorize an input it did not choose. The rule is not yet implemented (see "Aggregation scope and the cost of migration").
+* '''Lightning channels not updated''': transactions signed in advance without a second factor are invalid after switch-on. A channel whose partners neither closed it nor exchanged a transfer to recovery can be moved only by both partners together (see "Lightning channels").
+* '''False implementation readiness''': activation while common output classes lack factors or recovery recreates a burn process under another name.
+
+==Test Vectors and Reference Code==
+
+Before activation, this proposal MUST include:
+
+* every historical and current spendable output class;
+* P2PK, P2PKH, P2SH, bare multisignature, bare script, P2WPKH, P2WSH, P2TR and P2MR cases;
+* direct seed/root proofs for every activated derivation and policy mode;
+* QD4, Project Eleven and other watermark factors only for their exact activated versions, with QD3 records tested as evidence-only;
+* the seed-derivation factor and the QD5 Profile S registered route, each for its exact activated registry entry;
+* a pay-to-public-key input, a multisignature input whose signers did not register and an arbitrary-script input, each entering protective recovery because it has no automatic factor;
+* a claim for a pay-to-public-key input under each authorization mode, and a claim whose mode its proof system does not declare, each rejected before any proof is verified;
+* a protective redirection with one input and one recovery output, accepted; one whose single input pays two recovery outputs, and one whose two inputs pay one recovery output, each rejected;
+* a protective redirection with fee-only inputs under the paired carrier, accepted; the same with every input claimed, with a claimed input whose factor was made for another transaction, with an unclaimed input that has no recovery output, and with a factorless input over its share of the fee, each rejected;
+* a protective redirection of several factorless inputs of one script, accepted, and one with inputs of two scripts, rejected; one in which the inputs in front of a factorless input pay as much in fees as that input's recovery output holds, rejected;
+* a transaction that spends pay-to-anchor outputs alone, with no proof transaction, accepted in the Enforced stage; a pay-to-anchor input beside an in-scope input that has no factor, rejected; a pay-to-anchor input and a pay-to-anchor output in a protective redirection, each rejected; seven scripts that resemble pay-to-anchor, each treated as in scope;
+* under relay policy: a paired spend with a pay-to-anchor output, its proof transaction, and a child that spends the anchor, admitted; a version 3 spend with its proof transaction, refused by the mempool and valid in a block;
+* the vectors of the paired-carrier message in the reference implementation, recomputed by a second implementation;
+* in the Optional stage, a transaction with a well-formed entry record, accepted, and one with a malformed record, a record that does not match its outputs, or a fee over the limit, each rejected;
+* registration-index cases, each validated on a pruned node: a record at <code>watermark_cutoff_height</code>, a record one block above it, and a reorganization that disconnects and reconnects a block holding a record;
+* wrong-seed, wrong-root, wrong-path, wrong-address and wrong-script proofs;
+* BIP32 xpub plus child-key compromise cases;
+* one valid factor claim per required input and aggregate multi-input cases;
+* missing, duplicate, reordered and extra factor claims;
+* normal, protective-recovery and post-quantum-native transactions;
+* recovery transactions with unrecognized outputs or excess fees;
+* P2MR classical and post-quantum leaf classification;
+* unknown and future script types defaulting to protected treatment;
+* proof stripping, carrier substitution and transaction replay;
+* under the witness carrier: a spend with no proof transaction, a proof transaction before its spend, a proof transaction separated from its spend by another transaction, a carrier output left unspent, each change to the fixed shape of the proof transaction, and a second encoding of its witness, each rejected;
+* a legacy spend whose scriptSig encoding is changed after its factor was made, offered with the original proof transaction and with a copy of its witness in a new proof transaction, each rejected;
+* a block in the Optional stage that holds a malformed factor carrier, rejected;
+* a template served to a client that does not name the deployment's rule;
+* a cooperative close of a 2-of-2 funding output with both partners' factors, accepted; a commitment transaction signed in advance with ordinary signatures alone, rejected after switch-on; and a transfer of a funding output to recovery signed before switch-on and broadcast after it by one partner;
+* activation-boundary and reorganization cases; and
+* maximum-cost transactions and blocks, and a block one proof over the per-block ceiling.
+
+Reference implementation links, exact encodings, deployment values and reproducible builds are '''TBD'''.
+
+==Conclusion==
+
+BIP 360 shows that hiding a public key addresses long exposure but not the short exposure created by a conventional spend. This proposal applies that full threat model to every UTXO on a track separate from BIP 361 and Hourglass. After enforcement, a spend uses an activated post-quantum-native path, combines its original Bitcoin authority with a valid automatic factor, or sends all spendable value to recognized protective recovery. There is no signature sunset and no residual burn: missing a deadline never makes the UTXO permanently unspendable.
+
+==Glossary==
+
+'''Cryptographically Relevant Quantum Computer (CRQC)'''
+
+A quantum computer capable of recovering a Bitcoin ECDSA or Schnorr private key from an exposed public key within a practically useful time.
+
+'''Long-exposure attack'''
+
+Quantum key recovery against public-key material exposed long enough for an attacker to work without the short deadline imposed by transaction confirmation.
+
+'''Short-exposure attack'''
+
+Quantum key recovery and transaction replacement during the interval in which a spend has revealed a classical public key but remains unconfirmed.
+
+'''Quantum watermark'''
+
+A cryptographic commitment registered in advance, or a commitment carried forward by an authenticated successor transaction, that can later be opened under an activated scheme to bind an asset to seed-derived, source-authorized or post-quantum authority. A watermark is an automatic factor only when its complete source-matching and transaction-authorization rule is activated by consensus.
+
+'''Authenticated successor'''
+
+A factor commitment created after advance registration ends by a transaction already authorized through an activated automatic factor or post-quantum-native path. Authority comes from the protected predecessor transaction, not from a new classical signature alone.
+
+'''Hourglass release'''
+
+A throttled classical spend from a vulnerable P2PK output under the draft Hourglass rules. This suite rejects Hourglass: it does not co-activate with QSAVE and must not be described as part of the QSAVE track.
+
+'''Advance registration end height'''
+
+The last block at which a new registration is accepted: the last height or chain event at which an activated watermark rule may accept new pre-quantum evidence. A registration made before advance registration ends stays valid at every later height. The height is distinct from the enforcement height and does not make a coin unspendable.
+
+'''Signature lifting'''
+
+A proof technique that uses wallet derivation above a classical child key to establish post-quantum knowledge unavailable to an attacker who recovered only that child key. The exact ancestor, derivation relation, transaction binding and proof system determine whether a particular construction is safe.
+
+'''Post-quantum migration'''
+
+Movement of value to an output whose usable authorization paths satisfy an activated post-quantum-native profile. Hiding a classical public key is long-exposure hardening, not complete post-quantum migration.
+
+'''Signature sunset'''
+
+A consensus change after which legacy ECDSA or Schnorr authorization no longer suffices and residual coins may become permanently unspendable. BIP 361 Phase B is an example of that track. '''This suite defines no signature sunset.'''
+
+'''Protective recovery'''
+
+Destination-restricted safeguarding that preserves a later claims process rather than granting a first-factor-only signer unrestricted control. Under this suite it is the permanent fallback, not a temporary window before a burn.
+
+'''Burn'''
+
+Rendering a coin permanently unspendable. The output may remain on the chain even though effective spendable supply falls. '''This suite performs no burn.'''
+
+==Changelog==
+
+* '''0.4.15''' (2026-12-11): Public form. References that a reader outside the project cannot open are removed: the reference implementation is named one way, with its repository, branch and commit stated once, and statements about it are in the present tense. Limits that were stated as one author's own work now read as not independently reviewed. No rule, number, byte value or reason string changes.
+* '''0.4.14''' (2026-12-11): '''Text checked against the reference implementation.''' "Transaction state model" states the pay-to-anchor input beside the two classes, in place of the sentence that there were no other classes and no exceptions; the script is given by its four bytes, <code>51 02 4e 73</code>. "Recovery fee rule" states which weight each limit uses: the redirection transaction alone, and a release, a veto or a confirmation with its proof transaction. "Shape of a protective redirection" states the place of a fee-only input by the first-satoshi inequality, and the sentence that let it stand at any position is removed. Note 2 of the coverage table names the two limits that remain in the reference implementation.
+* '''0.4.13''' (2026-12-10): '''Text brought to the reference implementation.''' A pay-to-anchor input is outside the second-factor scope and is spent with no factor, stated under "Universal input scope" with its four consequences. The relay section states the dust-policy exemption for the carrier output, what was run for fee bumping through an anchor, and version 3 transactions as a known limit. A protective redirection takes factorless inputs of one script, keeps each coin's first satoshi in its own recovery output and holds no pay-to-anchor input or output; the sentence that a post-quantum-native input stands beside a factorless one is corrected. The coverage table's three bare-vault rows and its notes are brought to the two fixes for large and bare scripts. A release from recovery may hold fee-only inputs, and a release on evidence pays 2 to 8 claimants; the Lightning section says so. Test vectors for the paired-carrier message exist in the reference implementation; the message's byte layout is still absent from this document. '''Ruled, not yet implemented''', each marked so: one signature for a signer's inputs, multisignature included; committed-key addresses, with a paragraph under "Relationship to BIP 360" stating that the form yields to a native quantum-safe address type; and one anchor output on a transfer to recovery. '''Known limits.''' Version 3 transactions, and a token in a coin's fee tail. '''Figures.''' The block-connection, memory and signing figures are replaced by those of the quiet-machine measurement of 10 December 2026, with its two cautions. The Taproot cost row stays as ruled on 9 December 2026. Five security considerations are added or changed, and four test-vector lines are added.
+
+* '''0.4.12''' (2026-12-10): '''Text brought to the reference implementation.''' Fee-only inputs in a protective redirection are built: the pointer that left the layout TBD is replaced by six rules read from the code, with the reason for the form, and the rule that an entry record and a factor carrier never stand together gains that one exception. '''Rulings of 10 December 2026.''' Advance registration ends at its own height, set separately from the activation heights, and the option <code>optional_height</code> is removed, as in the registry proposal. A pointer is added to the direct-spend rule for every script, which the registry proposal states as admitted and outside the reference implementation. '''Coverage.''' A table of 25 kinds of coin states, for each, that it is safe from theft and how its owner spends in the reference implementation today, with two notes on limits found on 10 December 2026. '''Lightning.''' Three paragraphs are added: what works with the fork alone; the changes a running channel needs in Lightning software, each proposed and none built; and post-quantum signed state receipts as evidence, with the format proposed. The parameter set stays SLH-DSA-SHA2-128s alone, and a faster set is decided after Lightning developers respond. Two security considerations and one test-vector line are added.
+
+* '''0.4.11''' (2026-12-10): '''Term (ruling of 10 December 2026).''' The word for the end of registration is retired in the text a person reads, because it suggests a deadline for coins and no coin is lost at that height. The text now reads "advance registration ends", "registered in advance" and "the advance registration end height", and the glossary entry is renamed. One sentence is added to the Motivation: nothing is lost when advance registration ends. The reference implementation's identifiers are unchanged and are marked as the reference implementation's names where they first appear in a sentence: <code>watermark_cutoff_height</code> and <code>PRE_CUTOFF</code>. <code>anchor_and_cutoff_rule</code> appears in a field list alone and is unchanged. Earlier changelog entries are left as written. '''Text brought to the reference implementation.''' The two forms of a protective redirection are built in the reference implementation: the count and order of the recovery outputs, the limit on value and on each input's share of the fee, and the source-set hash in each output's script are stated; the limit <code>cap / n</code> is proposed. The sentence that left a post-quantum-native input TBD is replaced by what the reference implementation's unit tests accept. '''Rulings.''' A pointer is added to the mover commitment and to fee-only inputs, which the Protective-Recovery Outputs proposal states.
+
+* '''0.4.10''' (2026-12-10): '''Rulings.''' The shape of a protective redirection: one input and one recovery output, or several inputs that each pay their own recovery output at the same position, with the reason; a spend that carries a second factor is unrestricted. The first form is being built and the second is designed and being built; the fee share and the reference implementation's encoding of the second form are TBD. Registered Taproot inputs: the ruling is confirmed, and the sentence that its wording awaited confirmation is removed. The multisignature second factor is admitted for every plain m-of-n P2SH and P2WSH script, with one record for each signer from that signer's own seed. '''Text brought to the reference implementation.''' A pay-to-public-key input takes no authorization mode, and a claim's mode must be one its proof system declares. An entry record carried in the Optional stage is held to every rule of the protective-redirection list. '''Consistency.''' Item 8 of the automatic-factor claim now states memory as the registry entry's figure, as the cost-table text does. Test vectors are added for the rows above.
+
+* '''0.4.9''' (2026-12-09): The normative text is brought to the reference implementation where the reference implementation's behaviour is the rule, and to the rulings of the evening of 9 December 2026. A verifier with no verdict: a node runs the job again and then stops, and does not mark the block invalid. '''Text brought to the reference implementation.''' A transaction with a recovery entry record carries no factor carrier. The message holds the bundle version and the proof-system identifier, with the place of the factor identifier and version stated. The <code>optional_stage_mode</code> byte. Every registry entry of the emergency deployment is <code>OPTIONAL</code>. Verifier memory is stated for each entry and bounded through the per-block ceiling. A witness version 2 output is classified with the undefined witness programs while BIP 360 is not active. One proof system for a bundle and one claim for a seed-derivation bundle. The two rules of the bundle's canonical encoding. The second placement of the test profile. How relay remembers a failed pair. The height switch of the regression-test chain. Three startup refusals of activation parameters. A deployment that missed its threshold is reported as failed. The cutoff is lower than <code>enforcement_height</code>. The <code>OP_RETURN</code> carrier's message leaves out the transaction identifier. Reference encodings and test values are stated, and the deployment values stay TBD.
+
+* '''0.4.8''' (2026-12-09): Statements about the reference implementation brought up to date. '''Emergency deployment''': the three shipping profiles named; the pairing rule fixed in them; the one encoding of a proof transaction's witness and its refusal reason; the report of a failed stage gate; the removal of test-double verifiers from the libraries; three RPCs for a wallet outside the node; the command-line test wallet. '''Per-block proof cost ceiling''': the Taproot key-path row of 100,000,000, ruled on 9 December 2026, so a block holds four; the per-transaction ceiling of 100,000,000; a release by seed proof charged the row of its proof. No rule of this proposal changes.
+
+* '''0.4.7''' (2026-12-09): Brought up to the reference implementation, which builds the rulings of 9 December 2026. '''Transaction binding''': added the reference message as built, with every field it binds under the paired carrier, the place of the transaction identifier in it, and what it leaves out. No rule of this proposal changes.
+
+* '''0.4.6''' (2026-12-09): Revised to the rulings of 9 December 2026. '''Carrier''': the paired proof transaction is the carrier of every factor and of the post-quantum signatures and proofs of protective recovery, stated as four rules with the proof transaction immediately after its spend; the witness version is a deployment value; relay and package rules are stated as policy; the <code>OP_RETURN</code> carrier is kept as the reason it was rejected. '''Transaction binding''': the message of every input commits to the spend's transaction identifier, which ends third-party malleation of a paired legacy spend; the re-pairing open point is removed. '''Optional stage''': a factor carrier is held to every rule by consensus from the optional height, and a spend of a recovery output requires a release record from that height; the open decision is removed. '''Activation''': signalled lock-in at fixed heights with failure without the threshold, as a rule; the block-template rule is optional for pool software. '''Registered route''': SLH-DSA-SHA2-128s. '''Lightning''': new section on channels at switch-on, with the transfer to recovery marked under test. '''Performance''': the per-block proof cost ceiling as a deployment value, with the reference figures not ruled; parallel verification and the proof cache as implementation notes. Pointed to the proposed multisignature second factor.
+
+* '''0.4.5''' (2026-12-08): Brought up to the builds as they stand on 8 December 2026. '''Activation''': replaced the list of values still to fix with the activation rule the reference implementation implements, version-bits signalling with lock-in decided at the optional height and failure otherwise, marked proposed, with the mode, bit, period, threshold, start and heights TBD. '''Optional stage''': recorded the open decision on whether the Optional stage changes block validity, with both behaviours and what each run showed. '''Registration index''': pointed to the index as built and named the four values that are proposed. '''Witness carrier''': described the paired proof transaction as the proposed construction, with the evidence from an unmodified node and the measured weights, and stated that the carrier is not ruled. Recorded the re-pairing observation and its three options as an open point. Added a security consideration for chains where the rule is not in force.
+
+* '''0.4.4''' (2026-12-07): Revised to the rulings of 29 November and 5 and 6 December 2026. Added the emergency deployment: this proposal, protective recovery and the seed-derivation factor activate together at one enforcement height, and the P2MR zk-STARK proposal is outside it. Named the two automatic factors of that deployment, the seed-derivation proof and the registered route QD5 Profile S, whose signature scheme is SLH-DSA (FIPS 205) with the parameter set left TBD. Stated that coins with no seed phrase (pay-to-public-key, multisignature, arbitrary scripts) have no automatic factor in that deployment and leave protective recovery by release on evidence. Added the registration index: the node finds a pre-cutoff registration through its own index of records, updated as blocks connect and disconnect and kept by pruned nodes. Stated that the seed-derivation proof is carried as witness data with the carrier construction TBD. Recorded <code>watermark_cutoff_height</code> as an open deployment value with its three options, and the planning footing. Added test vectors for the two factors, the factorless classes and the registration index.
+
+* '''0.4.3''' (2026-09-22): Added the mandatory-factor policy hash and the
+  distinction between optional factor entries and later consensus markings that
+  make a factor mandatory. Required protective-redirection profiles to preserve
+  independently redeemable source allocations for mixed-owner transactions.
+
+* '''0.4.2''' (2026-08-13): Header and changelog hygiene from an audit. Removed the <code>Created</code> header: The creation date remains in the 0.1.0 entry below. Renumbered the second 2026-08-10 entry to 0.4.1a, since two different changes shared one version number in a document whose security model depends on pinning exact versions.
+* '''0.4.1''' (2026-08-09): Removed the dangling exception-expiry reorganization boundary in Security Considerations, left over from the 0.4.0 removal of the history exception. Merged the two duplicate 0.3.6 changelog entries into one.
+* '''0.4.1a''' (2026-08-10): QD4 alignment: the watermark-factor example and test vectors now name QD4 as the candidate scheme, with QD3 evidence-only under its exact versions, matching the registry proposal's supersession; acknowledgements name QD4. ''(Recorded under 0.4.1 at the time; renumbered 0.4.1a in 0.4.2, which found two different changes sharing one version number — the defect the 0.4.1 entry below claims to have fixed.)''
+* '''0.4.0''' (2026-08-09): Removed the optional history-verified unexposed migration extension in its entirety — the input class, the deployment-profile fields, all exposure state, and the related security items, test vectors and glossary entry. The extension was introduced in the 0.2.0 rewrite and was never a ratified design decision; it contradicted the suite's foundational rule, which admits no exception: after enforcement, every unmigrated input supplies a second factor or enters protective recovery. It also added consensus-critical exposure state while providing no short-exposure protection.
+* '''0.3.10''' (2026-08-09): Header normalization for list submission: the "(QSAVE)" parenthetical dropped from the title to meet the 50-character limit, Created field added. Named the seed-derivation companion in the abstract's companion list and adopted the watermark proposal's shortened title in the factor-claim section.
+* '''0.3.9''' (2026-08-06): Removed the incorrect hard dependency on BIP 360. BIP 360 remains threat-model prior art and provides an optional P2MR migration path, but QSAVE conditional spending can operate without it.
+* '''0.3.8''' (2026-08-06): Expanded the QSAVE title, corrected the abstract and ownership-evidence boundary, moved the RFC 2119 declaration before normative language, made later activation and history-exception expiry deterministic, clarified native-path and direct-factor requirements, qualified aggregation and verifier-cost claims, and replaced undefined reorganization terminology.
+* '''0.3.7''' (2026-08-06): Clarified the implementation-readiness condition for activation, including the required handling of existing and unknown input types.
+* '''0.3.6''' (2026-08-06): Clarified that protective redirection forbids ordinary payment and change outputs while permitting only expressly authorized, provably unspendable recovery-data outputs. Named the knowledge-asymmetry property in Terminology and used it where the per-input factor rule previously stated it in longhand. BIP 361 already uses the term for the property its rescue protocols rest on, so this aligns the suite with the vocabulary of the discussion it is submitted into rather than paraphrasing around it.
+* '''0.3.5''' (2026-08-06): Made verifier cost an explicit admission criterion separate from proof size, applied on the same terms to automatic-factor and post-quantum-native entries, and covering peak memory as well as work. A proof-carrying system whose verification is not succinct can be compact on the wire while imposing large per-proof work and memory on every validating node; activated factor entries must therefore bound worst-case verification work, peak verifier memory per proof, aggregate memory at the per-block proof limit, and the same for malformed proofs. Aligns this proposal with the equivalent requirement already present in the P2MR zk-STARK draft.
+* '''0.3.4''' (2026-08-06): Recorded the aggregation-scope boundary and its effect on migration throughput. Factor aggregation is bounded by the transaction, since a factor binds the transaction message; a mechanism sharing one aggregate across transactions would change network migration cost by orders of magnitude but is a distinct consensus change with reorganization, availability and anchor-expiry trade-offs, and is not defined here. An activation proposal must state which model it assumes and publish the resulting throughput estimate before setting the enforcement height.
+* '''0.3.3''' (2026-08-04): Reduced repetition, shortened the abstract and suite comparisons, clarified companion-BIP boundaries, and separated the optional history-verified migration extension from the core specification without changing the universal factor-or-recovery rule.
+* '''0.3.2''' (2026-08-02): Corrected the companion title, replaced branded consensus-message and implementation names with neutral terms, and fixed the exposure-state list grammar.
+* '''0.3.1''' (2026-08-02): Stated the suite as a separate track from BIP 361 and Hourglass: no signature sunset, no Phase B residual burn, no Hourglass co-activation, protective recovery in perpetuity.
+* '''0.3.0''' (2026-08-02): Synchronized the four-BIP suite. Defined the post-quantum-native registry, made the companion-profile commitments explicit, aligned mixed-input and protective-recovery behavior, added performance requirements, and normalized the BIP header.
+* '''0.2.0''' (2026-08-02): Rewritten around BIP 360's full long- and short-exposure threat model. Made coverage universal for every unmigrated input, specified seed/root and source-matched watermark factors, added QD3 and Project Eleven candidates, added the protective fallback and defined the optional history-verified unexposed migration and its consensus-index risks.
+* '''0.1.0''' (2026-08-02): Initial four-BIP-suite draft.
+
+==Acknowledgements==
+
+This proposal builds on BIP 360's distinction between long- and short-exposure attacks and draws on work including BIP 361, Hourglass, QD3 and its successor QD4, and Project Eleven's ownership and wallet-derivation proposals.

@@ -1,0 +1,391 @@
+<pre>
+  BIP: ?
+  Layer: Consensus (soft fork)
+  Title: QSAVE Seed-Derivation Automatic Second Factor
+  Authors: James Tagg <james@taggs.com>
+  Status: Draft
+  Type: Specification
+  Assigned: ?
+  License: BSD-3-Clause
+  Version: 0.1.16
+</pre>
+
+==Introduction==
+
+===Abstract===
+
+This document specifies the '''seed-derivation automatic second factor''' for QSAVE conditional spending: a zero-knowledge proof that the wallet seed which controls a spent Bitcoin script also derives a committed post-quantum authority, without revealing the seed. It is the factor that lets a '''never-migrated legacy coin''' supply a post-quantum second factor at its first spend after activation, rather than being confined to protective recovery.
+
+The conditional-spending proposal classifies every unmigrated input as post-quantum native, satisfied by an automatic second factor, or sent to protective recovery. The watermark and factor-registry proposal distinguishes a '''direct root proof''' — one that derives the spent authority from private wallet material — from a '''watermark''', which commits separate authority before advance registration ends. This proposal specifies that direct root proof for the standard hierarchical-deterministic wallet families.
+
+The proof binds three things in a single receipt: that the public commitment is the commitment of a seed-derived secret; that the same seed derives the exact spent script; and that the proof authorizes the exact transaction. The middle binding is what makes the factor sound for a legacy coin — without it, an attacker could pair their own valid commitment with a victim's script.
+
+This is a consensus soft-fork specification. It does not itself activate any rule; an activation proposal MUST pin the exact proof system, verifier, commitment function, transaction message, encodings, resource limits, and test vectors it accepts, through the factor registry defined by the watermark proposal.
+
+The emergency deployment activates this factor together with the conditional-spending and protective-recovery proposals, so that a holder with a seed phrase for a supported source family can make a normal spend from the first enforced block. The registry entry that admits the factor is in the watermark and factor-registry proposal.
+
+===Copyright===
+
+This document is licensed under the 3-clause BSD license.
+
+===Motivation===
+
+Most vulnerable value is held at addresses whose owners are present but never migrated: they hold the seed, but the coin sits at a legacy script that a quantum adversary can attack once its public key is exposed. A watermark helps only a holder who registered in advance. A holder who did not register, but still controls the seed, needs a way to prove that control at spend time without publishing the seed and without a record registered in advance. Nothing is lost when advance registration ends: an owner who has not registered spends by the seed proof where it applies, or recovers the coin via recovery, and that claim does not expire.
+
+A legacy script commits nothing about the post-quantum authority. The only trustless way to authorize its spend after advance registration ends is to prove, in zero knowledge, the derivation relation between the seed and both the committed authority and the spent script. That proof is this factor.
+
+The alternative for such a holder is protective recovery. This factor is the on-chain, trustless path; protective recovery remains the fallback for holders who cannot or choose not to produce it (protective-recovery proposal). Neither burns a coin.
+
+==Design==
+
+===What this specifies===
+
+A normative '''statement''' (the relation the proof must establish), the '''public inputs''' a verifier checks, the '''private witness''' a prover holds, and the '''requirements''' an activation proposal must pin to admit a concrete proof system for it. It does not pin a single proof system in this version; it pins the relation and defers the system to the registry, exactly as the watermark proposal defers a watermark verifier. The reference proof system and its parameters are stated under "Reference parameters", as the values the registry entry pins.
+
+===Non-goals===
+
+* It does not fix the proof system inside the statement. It states requirements a candidate must meet. The reference proof system is the unified STARK engine described under "Reference parameters", and the registry entry pins it.
+* It does not cover imported keys, arbitrary descriptors, multisignature policies, or script-path Taproot. Those need separately specified derivation and script relations. A coin with no seed phrase behind it has no automatic factor in the emergency deployment: pay-to-public-key outputs such as the early outputs commonly associated with Satoshi, multisignature outputs and arbitrary scripts. Such a coin enters protective recovery and leaves it by release on evidence.
+* It does not make any website, service, or registry a consensus authority. The proof is produced by the holder's wallet and verified by the node.
+* It does not define the witness carrier. The proof is carried as witness data in the paired proof transaction that the conditional-spending proposal defines (Transaction transport).
+* It does not, by itself, protect a coin whose seed is compromised. The factor separates a quantum-recovered child key from the seed; it is not a defence against theft of the seed.
+
+===Terminology===
+
+'''wallet_seed'''
+: The pre-BIP32 wallet seed — for a BIP39 wallet, the 64-byte output of the mnemonic and passphrase function, not a mnemonic and not an extended private key. The statement is rooted here (decision: seed, not an ancestor extended key), matching the QD4 derivation and the whitepaper's seed-only-restoration property.
+: '''Entropy.''' The factor's security is the seed's unguessability, so QD4 §8.1's floor applies: a post-quantum profile requires at least 256 bits of entropy (a 24-word BIP39 mnemonic), because 128 bits falls to roughly 64 under Grover search. A 64-byte BIP39 seed does not reveal the entropy of the mnemonic that produced it, since a 12-word and a 24-word mnemonic yield indistinguishable 64-byte seeds. '''The circuit therefore cannot enforce this floor.''' An activation profile MUST state which of three positions it takes: reject 12-word wallets from this factor, which is unenforceable in-circuit and so enforceable only at the wallet; admit them under a separate registry entry marked as a weaker legacy factor; or require an independently attestable entropy claim. A profile that does not state a position admits 128-bit seeds under a profile advertising post-quantum security. The emergency deployment takes the second position, in the form a node can apply: its registry entry admits a seed of any BIP39 length and states that the factor's strength for a 12-word seed is 128 bits. An existing 12-word wallet cannot change its seed without moving its coins. A wallet MUST create 24 words for a new seed. This position is '''proposed'''. The command-line test wallet of the reference implementation creates 24 words by default.
+: '''Length.''' The witness <code>wallet_seed</code> is exactly 64 bytes. The statement is defined for that length alone, and a proof system admitted by the registry MUST fix it in the relation it proves.
+
+'''authority_secret'''
+: A 32-byte secret derived from the seed for one leaf, whose commitment is the committed post-quantum authority. Never revealed. Identical to the QD4 authority secret (QD4 SPEC §10).
+
+'''Cx'''
+: The authority commitment — the commitment of <code>authority_secret</code>. This value is simultaneously the conditional-spending claim's <code>commitment_id</code> and the QD4 <code>authority_commitment</code>: one object, so a registration and a spend prove the same secret.
+
+'''knowledge asymmetry'''
+: Something the rightful holder knows — here, the seed — that a quantum attacker cannot compute. BIP 361 uses the term for the property its rescue rests on; this factor's asymmetry is knowledge of the seed, proved without disclosure.
+
+'''PPIH'''
+: The conditional-spending proof_public_inputs_hash — the full public-input commitment the aggregate proof is bound to.
+
+==Specification==
+
+===The statement===
+
+For one claim, a valid proof establishes '''all three''' of the following. A proof that establishes fewer MUST NOT be accepted as this factor.
+
+# '''Seed derivation.''' <code>Cx</code> is the commitment of an <code>authority_secret</code> derived from <code>wallet_seed</code> under the QD4 §10 derivation: <code>qd4_root = HKDF-Extract-SHA512("QD4/v1/root", wallet_seed)</code>; <code>authority_secret = HKDF-Expand-SHA512(qd4_root, "QD4/v1/authority-secret" || leaf_context, 32)</code>; and <code>Cx = COMMIT(authority_secret)</code> under the registry-pinned commitment function.
+# '''Key derivation and script construction.''' From the '''same''' <code>wallet_seed</code>: BIP32 child-key derivation along the claimed path, including hardened and non-hardened steps and the invalid-child rule; secp256k1 public-key derivation; and construction of the exact spent <code>scriptPubKey</code> for its family. P2PKH, P2SH-P2WPKH and P2WPKH are constructed via HASH160; P2TR key-path via the BIP341/BIP86 tweak of the even-Y lift of the internal key, with no script tree. The constructed script MUST equal the spent <code>scriptPubKey</code>.
+# '''Transaction binding.''' The proof's binding public input is <code>TaggedHash("QSAVE/v1/seedproof-binding", PPIH)</code>, where PPIH is the conditional-spending public inputs hash of the proof's descriptor, so the proof authorizes the exact transaction and no other. For a release from protective recovery the value hashed in place of the PPIH is <code>TaggedHash("QSAVE/v1/seedproof-release", release message)</code>.
+
+Clause 2 is the soundness core. A proof of clause 1 alone is satisfiable by any holder for their own <code>Cx</code>; clause 2 forces the '''same''' seed to control the spent script, so an attacker cannot pair a self-generated valid <code>Cx</code> with a victim's script. A legacy script commits nothing about <code>Cx</code>, so clause 2 is mandatory here.
+
+===Public inputs===
+
+A verifier checks the proof against exactly these, all consensus-visible:
+
+{| class="wikitable"
+|-
+! Field !! Meaning
+|-
+| <code>Cx</code> || The authority commitment; equals the claim's <code>commitment_id</code>.
+|-
+| <code>spent_script_pub_key</code> || The exact scriptPubKey of the spent prevout.
+|-
+| <code>spent_amount</code> || The spent prevout amount.
+|-
+| <code>source_family</code> || One of the supported families; the constructed script's actual family MUST match it.
+|-
+| <code>ppih</code> || The conditional-spending proof_public_inputs_hash.
+|-
+| <code>qd4_record_header</code> || The QD4 record header core and locator (QD4 §9, §12) for the registered leaf. Required: <code>leaf_context</code> is derived from it, and without it in the public inputs the verifier cannot check that the <code>leaf_context</code> the prover used is the registered one.
+|}
+
+The locator in the record header carries the source family, the account index, the change branch and the address or batch index (QD4 §9). The account index is therefore public in the on-chain record today. Hiding it needs a change to the record format first, because a proof cannot hide a value that the record publishes. The reference implementation carries the 16-byte header core and the 4-byte leaf index in clear, as a 20-byte prefix to the proof.
+
+The reference verifier takes <code>Cx</code> as a public input, and nothing in the reference implementation computes or checks the <code>Cx</code> of this statement when a record is registered. On a spend the spender names <code>Cx</code> in the claim's <code>commitment_id</code>, the proof binds it through the claims root, and the node compares it with no registration: the factor is the proof that one seed gives both that <code>Cx</code> and the key of the spent script. A record registered for the spent script places no requirement on the proof, and the seed proof stands with no registration (ruling of 9 December 2026, which withdraws the registered-commitment rule made earlier that day). A release from protective recovery by this proof uses the same rule, with no expected commitment; that rule is admitted (ruling of 10 December 2026), and the protective-recovery proposal states it under "Release authorization on the owner path".
+
+The names above are this document's. Conditional spending's factor claim carries the same objects under different names: <code>commitment_id</code> for <code>Cx</code>, and the <code>pq2f_transaction_message</code> from which the PPIH is computed. The two vocabularies are not yet reconciled across the suite. An activation MUST pin one and state the mapping. Until it does, an implementer should read the claim structure in conditional spending as normative for the wire and this table as normative for what the proof binds.
+
+A verifier MUST additionally establish, as part of the statement rather than as advisory checks:
+
+# '''record reconstruction''': <code>leaf_context</code> is the value QD4 §10 derives from the supplied record header and locator, not a free witness;
+# '''path–locator consistency''': the BIP32 path proved in clause 2 is the path the locator encodes (QD4 §9 assigns a standard derivation path per source family);
+# '''leaf-context–script agreement''': the <code>leaf_context</code> opening <code>Cx</code> belongs to the same leaf as the reconstructed <code>spent_script_pub_key</code>;
+# '''one seed''': the <code>wallet_seed</code> witnessing the clause-1 authority derivation is the same witness used for the clause-2 BIP32 derivation;
+# '''message binding''': the PPIH the proof binds is the canonical transaction-authorization message for this input, computed by the verifier from chain data and not accepted as a prover-supplied value. That message commits to the spend's transaction identifier (conditional-spending, "Transaction binding"), so a proof is made after every scriptSig of the spend is final, and a spend whose scriptSig a third party re-encodes fails the proof. The circuit is unchanged by this binding;
+# '''network binding''': the network identifier in the record header (QD4 §12, byte 5) is the identifier of the chain the verifier is validating. A verifier MUST reject a record whose network identifier differs. The BIP32 coin type of the clause-2 path is derived from that identifier, so a verifier lacking this check accepts on mainnet a record made for a test network.
+# '''source profile''': the source profile identifier in the record header (QD4 §12, byte 7) is one the registry entry lists. A verifier MUST refuse a record whose source profile it does not know (QD4 §16 rule 1). The reference verifier accepts <code>0x01</code> and refuses every other value;
+# '''family binding''': the source family in the locator is the family of the spent script and fixes the purpose step of the clause-2 path. The proof MUST bind the family, so that a proof made for one family is refused under the statement of another, and a key hash proved for one script shape is refused when presented in another; and
+# '''batch index bound''': for a batch record the item index is less than 2^25, so that every address index <code>item_index * 64 + leaf_index</code> is a non-hardened BIP32 index below 2^31. A verifier MUST refuse a batch record with a larger item index. At 2^25 the product sets the hardened bit, and at 2^26 it wraps in 32 bits, so that two locators name one path. The QD4 specification states no bound in its §9 and has the same gap.
+
+Requirement 5 is the one a prototype is most likely to stub. A verifier that checks only that the PPIH is a well-formed 32-byte value does not bind the transaction.
+
+===Private witness===
+
+Held by the prover, never committed: <code>wallet_seed</code>; the derivation <code>path</code>; and the <code>leaf_context</code> that binds the authority-secret derivation (reconstructed by the prover from the public locator, per QD4 §10). The path elements MAY remain private provided the circuit constrains a private path that derives the exact public script. In the reference implementation the path is public, because the locator in the record header fixes it.
+
+===Authorization mode===
+
+This factor is <code>HD_WALLET_ROOT</code> (and, under a separately specified account-root derivation with its structural exposure gates, <code>ACCOUNT_ROOT</code>). A verifier for this factor MUST advertise only the modes it truly proves; a profile MUST NOT enable a mode mandatory for a UTXO class whose pinned verifier cannot satisfy it.
+
+===Commitment function (clause 1)===
+
+The commitment function is pinned by the registry, not fixed here, but it MUST be the same function that produces the conditional-spending <code>commitment_id</code> and the QD4 authority commitment, so that a registration and a spend commit one object.
+
+The reference commitment is QD4 authority profile <code>0x02</code> (<code>QD4-POK-v2</code>): the standard round-constant Poseidon sponge over a Goldilocks field, computed on an injective 8×32-bit big-endian packing of the 32-byte secret. Three implementations agree on it byte for byte: the C++ consensus core, the Rust reference, and an independent clean-room implementation.
+
+Profile <code>0x01</code> (<code>QD4-POK-v1</code>), a constant-free 15-round TraceHash, is '''superseded''' and MUST NOT be admitted for this factor. QD4 §12 forbids reinterpreting a record committed under one profile as though it were the other, and the two produce different commitments for the same secret. An activation MUST pin the exact function, and an implementation still emitting or accepting <code>0x01</code> does not satisfy this specification.
+
+===Canonical encoding===
+
+Every value that enters the commitment function, and <code>Cx</code> itself, MUST have exactly one accepted encoding.
+
+# The 32-byte <code>authority_secret</code> enters the commitment function as eight 32-bit limbs. The relation MUST constrain each limb to the range 0 to 2^32 - 1.
+# A verifier MUST reject a public input or a proof element that is a non-canonical field element, that is, a value not less than the field modulus. A <code>Cx</code> with a limb at or above the modulus MUST be refused before any proof is checked. A verifier MUST NOT read such a limb as its reduced value, because two byte strings would then name one commitment.
+# A proof system admitted by the registry MUST enforce a single encoding for every value passed between sub-computations. Where one sub-computation hands a value to another that reads it differently, such as a hash output word that the next stage reads as field elements, the relation MUST constrain the value to its canonical form at the handoff.
+# A value that one sub-computation saves and a later sub-computation reads MUST be held: the relation MUST constrain it to be unchanged on every row between the row that saves it and the row that reads it. One unconstrained row is enough for a prover to replace the value.
+# A constant that a range check or a comparison uses MUST be exact. For a check that a value is below a modulus <code>m</code> by adding <code>2^256 - m</code>, the constant MUST equal <code>2^256 - m</code>, and an implementation MUST verify that equality against the modulus.
+
+These requirements come from the reference implementation, where each was found missing and then corrected.
+
+* The range of the limbs handed from the last HKDF-Expand block to the commitment function was unconstrained. One seed and one record header then had more than one accepted <code>Cx</code>: four alternative encodings were proved and the verifier accepted all four. The defect gave no way to spend without the seed.
+* The inner hash of every HMAC was held on every row but one between the block that produced it and the block that read it. The outer block then hashed a value of the prover's choice. The production verifier accepted two forged proofs: one with <code>Cx</code> from one seed and the address from another, and one for an address under a record whose locator named another index. No way to prove for an address without that wallet's secrets was found; that statement is reasoning and has no proof.
+* The constant written for <code>2^256 - n</code> was wrong in five of its sixteen limbs, so each check that a value is below the group order <code>n</code> accepted values up to about 2^108 above <code>n</code>. An honest value never lands in that window, so no honest run showed it.
+
+The second implementation named under "Test Vectors and Reference Code" reads a <code>Cx</code> limb at or above the modulus as its reduced value and does not refuse it. That defect is open in that implementation.
+
+===Proof-system requirements===
+
+An activation proposal admits a concrete system for this factor only if it:
+
+# verifies the complete three-clause statement above, over the public inputs, binding the PPIH;
+# is verifiable on the consensus path under the implementation constraints the chain requires (see Rationale — the chain's verifier code is C++);
+# has a prover that is a deterministic function of its inputs: the witness, the public inputs and the prover's entropy input. Every step of the prover, the search for a grinding nonce included, MUST give one result for one set of inputs, so that two runs that share their masks produce the same proof. A prover MAY be hedged, taking fresh entropy for its masks, and two proofs made with different entropy then differ. Where the profile requires a proof that is reproducible from the seed alone, the profile MUST state how the entropy is derived;
+# publishes worst-case proving and verification cost and a proof-size bound the transport can carry;
+# satisfies the journal-privacy requirements in Security Considerations, so that proving the statement does not itself link a wallet's spends to one another;
+# is agreed by at least two '''independent''' implementations on every positive and negative test vector before consensus-automatic activation is proposed;
+# states its security level under a '''proven''' soundness bound. A level that holds under the capacity conjecture for FRI, or under any other unproven proximity conjecture, MUST NOT be counted. Proof-of-work grinding MUST be counted as zero bits toward the stated level;
+# combines its constraints with verifier randomness drawn after the trace commitment, so that every constraint carries a weight the prover could not know when it committed. The registry entry MUST state the combination rule. A combination that gives several constraints one fixed weight lets their violations cancel; a verifier with that defect accepted a forged proof;
+# draws every verifier challenge from a field large enough for the stated proven level at the entry's domain size. A 128-bit challenge field caps the proven level near 50 bits at an evaluation domain of 2^23 points and rate 1/128, whatever the query count. A 64-bit challenge field was estimated to permit a forgery in about 2^46 operations in an earlier engine. Both were found insufficient for a 100-bit proven level;
+# binds the prover's masking randomness to the proof version, every parameter of the proof system and all public inputs, so that two proofs of one spend made under different parameters share no mask. A prover lacking that binding opens further equations on the same masks in the second proof and can disclose the witness;
+# meets the canonical-encoding requirements above;
+# establishes every verifier binding listed under "Public inputs", and refuses a record whose network identifier, source profile, source family or batch item index it does not accept; and
+# exposes, on the verifier that a node links, no argument, option or mode that omits a clause or a binding. A mode that exists for testing MUST be absent from the consensus library. The reference implementation meets this: the parameter that drops the <code>Cx</code> check is compiled into the test interface alone, its name is absent from the preprocessed consensus source, and the transcript and every proof are unchanged.
+
+===Transaction transport===
+
+The proof MUST be carried as witness data, at one weight unit per byte, in the paired proof transaction that the conditional-spending proposal defines. Two limits apply. By consensus a bundle of a seed-derivation entry is at most 400,000 bytes. By relay policy the proof transaction stays within the 400,000 weight-unit limit of a standard transaction. The registry entry MUST pin a maximum proof length for each source family under which a transaction carrying the largest admissible proof stays within that limit, and a verifier MUST reject a longer proof before parsing it.
+
+The proof transaction holds the proof in its witness, spends the carrier output of the spend in the same block, and is placed immediately after the spend. The proof is bound to the input it authorizes and to the transaction through the PPIH. The carrier uses no witness space of the spend's own inputs, so it serves a P2PKH input, which has no witness, in the same way as the others. In a test with a proof item of the maximum length of the three original families, the spend and its proof transaction together weigh 318,938 weight units for a P2WPKH input, 319,253 for a P2PKH input and 319,030 for a P2SH-P2WPKH input. With real proofs through a node, the pairs weighed 276,111 for P2WPKH, 276,137 for P2PKH and 275,050 for P2SH-P2WPKH.
+
+A proof does not shrink by aggregation for an ordinary spend, because each transaction is independently valid. A bundle holds one proof, so a wallet spends seed-proved coins one transaction each. An <code>OP_RETURN</code> carrier is excluded: its bytes cost four weight units each, which puts a proof of this size over the limit.
+
+===Factor-registry entry===
+
+To admit this factor, a registry entry (watermark proposal) MUST pin: the derivation scheme identifier; the commitment function and its canonical encoding; the exact proof system, verifier, and program or image identity; the base field, the challenge field, the FRI rate, arity and query count, and the hash used for commitments; the proven security level, the bound and the reading of it under which the level is counted, and every remaining assumption; the constraint-combination rule; the derivation of the masking randomness; the public-input layout and PPIH pre-image; the supported source families and their script constructions; the auth modes; the transport and its weight; the maximum proof length; the cost limits; and the complete test-vector suite. It MUST identify this as a new factor family, not an in-place replacement of any watermark entry. The entry for the emergency deployment is in the watermark and factor-registry proposal, under "Registry entry: seed-derivation factor".
+
+===Reference parameters===
+
+The values in this section are those of the reference implementation: the unified STARK engine and its statement for three source families. The Taproot key path is stated separately below. The figures have not been independently reproduced. An earlier audit of the statement and the constraints found four defects, which were then corrected. An activation MUST re-measure the pinned build.
+
+{| class="wikitable"
+|-
+! Parameter !! Reference value
+|-
+| Base field || Goldilocks, p = 2^64 - 2^32 + 1
+|-
+| Challenge field || Cubic extension Fp[v]/(v^3 - 7), about 2^192 elements. Every verifier challenge, the auxiliary columns, the composition, the DEEP quotient and FRI are over this field
+|-
+| Trace || 450 main columns and 26 auxiliary extension columns (78 base columns), 2^16 rows, on an evaluation domain of 2^23 points. The verifier computes 247 control columns from the public inputs. One geometry serves all three source families
+|-
+| Constraints || Degree at most 4; 2,515 per row; weighted by distinct powers of one challenge drawn after the trace and auxiliary commitments
+|-
+| FRI || Blowup 128 (rate 1/128), arity 4, five fold layers, 64 remainder coefficients, 30 queries
+|-
+| Commitments || Merkle trees with SHA-256, with de-duplicated multiproofs
+|-
+| Grinding || 16 bits remain in the protocol and are counted as zero toward the security level. The prover returns the smallest nonce that passes
+|-
+| Proven security level || 101.59 to 102.89 bits depending on the reading of the proximity-gap theorem (BCIKS20), with grinding counted as zero, recomputed for 2,515 constraints per row
+|-
+| Masking || 72 random tail rows in every trace and auxiliary column; four composition chunks, each blinded by a random polynomial of degree below 64; one FRI randomizer polynomial
+|-
+| Masking randomness || The caller's secret is a hash of the wallet seed, 32 bytes of prover entropy, <code>Cx</code> and the transaction digest. The engine derives the mask key from that secret with HMAC-SHA512 over the proof format, every engine parameter, the public preamble and a digest of the witness
+|-
+| Proof format byte || <code>0x09</code>
+|-
+| Source families || P2PKH, family <code>0x00</code>, on the BIP44 path <code>m/44'/coin_type'/account'/change/index</code>. P2SH-P2WPKH, family <code>0x01</code>, on the BIP49 path <code>m/49'/…</code>. P2WPKH, family <code>0x02</code>, on the BIP84 path <code>m/84'/…</code>. The coin type is 0 on mainnet and 1 on the other networks
+|-
+| Family binding || The family enters the purpose step of the path, the leaf context, the script shape at the boundary, the first bytes of the transcript and the proof shape identifier. Each family's proof was refused under each other family's statement
+|-
+| Taproot key path || Family <code>0x03</code>, on a geometry of its own at 2^17 rows; see "Taproot key path" below. The three families above keep their geometry
+|-
+| Records accepted || QD4 authority profile <code>0x02</code> (<code>QD4-POK-v2</code>), source profile <code>0x01</code>, formats <code>0x41</code>, <code>0x42</code> and <code>0x43</code>, network identifiers 0 to 3 matched to the chain. A batch record's item index is below 2^25. The address tag of format <code>0x43</code> lies outside the proof
+|-
+| Proof size, measured || 270,068 to 274,452 bytes over the runs recorded for the three families; 272,820 to 274,388 bytes in the quiet-machine runs
+|-
+| Maximum proof length || 317,332 bytes. With its 20-byte prefix the largest proof weighs 317,352 weight units as witness data
+|-
+| Prove and verify || On a quiet 18-core machine on 10 December 2026, three runs for each family, each started at a one-minute load of 8 or less. P2WPKH: prove 31.6 to 37.0 s, verify 14.8 to 21.4 ms. P2PKH: prove 31.6 to 32.5 s, verify 15.0 to 15.5 ms. P2SH-P2WPKH: prove 31.0 to 35.4 s, verify 15.6 to 17.4 ms. Peak resident memory 4.13 to 4.25 GB for the whole test process, which proves, verifies and runs its refusal cases. Prover-only and verifier-only peak memory are '''TBD'''
+|}
+
+The security level is derived by a script from BCIKS20 (Theorems 1.2, 1.6, 6.2 and 7.2) and from the theorem statements of Block et al., "Fiat-Shamir Security of FRI and Related SNARKs". The batching, folding and query rounds decide the level and rest on those statements. The lookup, constraint-combination and out-of-domain rounds rest on a derivation made for this proof system, each with about 60 bits of margin. That derivation has not been independently reviewed. The level also assumes that SHA-256 behaves as a random oracle in the Fiat-Shamir transform and in the Merkle trees.
+
+The reference prover takes 32 bytes of entropy for its masks. Two runs with the same witness, public inputs and entropy give the same proof byte for byte. An earlier build did not: a parallel search took whichever grinding nonce a thread found first, so two runs could publish two proofs that shared their masks and opened them at different positions. The hiding argument counts 66 equations against 72 mask values for each column and does not cover a second opening of the same masks.
+
+At four handoffs the relation leaves a second witness for the same statement: cells that no later constraint reads. The public outputs are the same for both witnesses.
+
+The reference implementation calls the verifier from block and mempool validation, for the four families, behind a switch that is refused on mainnet. The out-of-domain composition check stands at the end of verification: a proof cut to its fixed header, or with one bit changed in a commitment root or the nonce, is refused in about 0.1 ms, where it took 1.4 to 2.4 s with the check earlier in the order. A proof whose committed polynomials are all zero is made with no witness and about 30,000 to 300,000 hash calls, and it passes every check before the composition check. The verifier evaluates the public control columns directly at the out-of-domain point. On a quiet machine on 10 December 2026 an all-zero proof was refused in 31.5 to 33.3 ms for a 2^16-row statement of 273,652 bytes and in 17.1 to 18.0 ms for the Taproot key-path statement of 282,132 bytes, in three runs, with 0.15 s of user processor time for the process that refused both and a peak of 23.0 to 23.5 MB resident for the process. The smaller proof is the first of the two in the process and took the longer time in every run; the reason was not sought. Before the verifier evaluated the control columns directly, a proof of that kind was refused after 1.19 s of processor time and 137 MB of memory for a P2WPKH statement and after 2.37 s and 278 MB for a Taproot key-path statement, on one thread of a loaded machine. An honest proof verified in 14.8 to 21.4 ms for the three original families and in 18.2 to 22.3 ms for the Taproot key path, on the quiet machine. The test binary was rebuilt while the quiet-machine measurement ran, and which build each run used is unresolved; the seed-proof code is the same in both builds. The prover samples its mask stream by rejection, so each mask value is uniform over the field. The staged-proof code that the tests use is outside the consensus library, and the unified verifier includes none of it. The whole suite of forged-proof tests passed on a build made before the direct evaluation of the control columns. On the build with the direct evaluation a named subset of the forged-proof cases passed, and the whole suite has not been run on it.
+
+====Taproot key path====
+
+The Taproot key path has a geometry of its own at 2^17 rows. The three other families are unchanged: the same constraints, format byte and proofs. The query count is 30. The figures in this subsection have not been independently reproduced. The tests of this family hold forged-witness cases, a benchmark at 31 queries and 100 statement vectors made independently. The reference implementation calls the verifier for this family from block and mempool validation.
+
+'''Statement.''' From the leaf private key <code>k</code> at the BIP86 path <code>m/86'/coin_type'/account'/change/index</code>, with <code>P = k·G</code>:
+
+# the tweak <code>t</code> is the BIP340 tagged hash with tag <code>TapTweak</code> of the 32 bytes of <code>x(P)</code>, with no script tree;
+# <code>t</code> is less than the group order <code>n</code>;
+# <code>d = k</code> when <code>y(P)</code> is even and <code>d = n - k</code> when it is odd, so that <code>d·G</code> is <code>lift_x(x(P))</code>;
+# <code>q = d + t mod n</code>, and <code>q</code> is not zero;
+# the output key is <code>Q = q·G</code>, and the 32 bytes of <code>x(Q)</code> are the program of the spent script <code>OP_1 &lt;32 bytes&gt;</code>.
+
+This is BIP341's <code>taproot_tweak_seckey</code> followed by one scalar multiplication, and it equals BIP341's <code>lift_x(x(P)) + t·G</code>. The circuit makes no point addition. An output whose owner committed to a script tree, and every script-path spend, are outside the statement.
+
+{| class="wikitable"
+|-
+! Parameter !! Value
+|-
+| Trace || 450 main columns and 26 auxiliary extension columns, 2^17 rows; six control columns more than the other families
+|-
+| Constraints || 2,658 per row: the 2,515 of the other families in the same order, then 143 emitted for this family alone
+|-
+| FRI || Blowup 128, 30 queries, five fold layers, 128 remainder coefficients, 72 tail rows; grinding 16 bits counted as zero
+|-
+| Domain separation || The transcript absorbs the row count and the preamble tag of the source family: <code>QSAVE/v1/unified-seed-stark-p2wpkh/v1</code>, <code>QSAVE/v1/unified-seed-stark-p2pkh/v1</code>, <code>QSAVE/v1/unified-seed-stark-p2sh-p2wpkh/v1</code> or <code>QSAVE/v1/unified-seed-stark-p2tr/v1</code>. A proof begins with four magic bytes, <code>QSP</code> followed by the proof format byte, which is 9 in the reference implementation. The mask key absorbs the number of control columns
+|-
+| Proven security level || 100.12 bits on the conservative reading and 102.45 on the other, at 30 queries, recomputed for 2,658 constraints. The figure at 31 queries is 100.32 bits on the conservative reading. The limiting term is not the query term
+|-
+| Proof size, measured || 279,732 to 282,708 bytes over nine proofs
+|-
+| Maximum proof length || 326,548 bytes; 326,568 weight units with the 20-byte prefix
+|-
+| Prove and verify || On a quiet 18-core machine on 10 December 2026, six proofs in three runs: prove 65.3 to 75.6 s, verify 18.2 to 22.3 ms, proofs of 280,916 to 283,252 bytes, peak resident memory 6.99 to 7.28 GB for the whole test process. Another build ran on the machine beside one of the three runs for some seconds
+|}
+
+The witness builder refuses a tweak at or above <code>n</code>, and the circuit refuses it. The circuit refuses <code>q = 0</code>, the output key at infinity. The proof was checked against the three BIP86 test vectors, Bitcoin Core's <code>ComputeTapTweakHash</code> and <code>CreateTapTweak</code>, and Bitcoin Core's BIP341 wallet vector for a key-path output with no script tree. Thirty-five forged or second witnesses at the new joins were proved by a dishonest prover and rejected by the production verifier; nine of them had been accepted by a build with the matching constraint removed. The hiding argument's counts were checked on a real proof of this family. The argument was re-derived for 2^17 rows. That derivation has not been independently reviewed. The second implementation has no Taproot vectors. One audit point is explained and not closed: 144 cells in three rows of the old ladder hold non-zero values that no constraint reads, which are read as working values of the ladder that depend on the key.
+
+==Rationale==
+
+'''Why root at the seed, not an extended key.''' Rooting at the seed matches the QD4 authority derivation and the whitepaper's seed-only-restoration promise, and gives one root for the whole system. A published prototype roots one step above the address; that satisfies the security property but leaves two different roots in one system, which is where subtle inconsistencies enter.
+
+'''Why clause 2 is mandatory.''' Proving only that <code>Cx</code> descends from a seed is not enough: an attacker proves it for their own seed and pairs the result with a victim's script. A legacy script does not commit <code>Cx</code>, so the circuit must reconstruct the script from the same seed.
+
+'''Why the on-chain verifier is C++.''' The chain's consensus code is C++. A Rust verifier on the consensus path is a reproducible-build and audit-surface liability; reimplementing a zkVM verifier in C++ is larger than a bespoke STARK. The reference proof system is therefore a C++ STARK for this statement, with its prover and verifier in the consensus code base. The earlier risc0 guest is kept as a byte-level reference oracle for the derivation and commitment relations. The registry entry records the final choice; this document pins the relation and states the reference parameters.
+
+'''Why one commitment object.''' Making <code>Cx</code> simultaneously the claim commitment and the QD4 authority commitment lets a QD4 record registered in advance and a seed proof made after advance registration ends authorize the same secret.
+
+==Security Considerations==
+
+* '''The seed is never revealed.''' The witness carries the seed. The public inputs are <code>Cx</code>, the spent script and amount, the family, the PPIH and the record header. What the proof bytes disclose beyond the public inputs is governed by the hiding property stated next.
+* '''Hiding.''' The reference implementation establishes the following, by an argument that has not been independently reviewed. The field elements in a proof are distributed independently of the witness, conditioned on events about the challenges that the argument bounds below 2^-120: that is statistical zero knowledge for the field elements. The Merkle digests hide the unopened leaves under a random-oracle assumption on SHA-256. The masking values are pseudorandom outputs of HMAC-SHA512, keyed as stated under "Reference parameters". A test checks the hypotheses of the argument on a real proof; it is a check of those hypotheses and gives no statistical evidence about the output distribution. The argument holds for one proof from one set of masks, which is why the prover requirement above fixes one proof for one set of inputs. This argument has not been independently reviewed. For the Taproot key path its counts were checked on a real proof, and the re-derivation for 2^17 rows has not been independently reviewed. This document makes no claim of perfect hiding. The hiding bar for activation, perfect or statistical, is an '''open decision'''.
+* '''Where the proof is made.''' The witness holds the seed. A wallet MUST NOT send the seed, the proof witness, a private key or any value from which one of them can be computed to another device or service in order to have a proof made (ruling of 10 December 2026). A seed proof is made on the device that holds the seed. A device that cannot make one uses the registered signing key of the registered route, where a record was registered in advance, and otherwise the coin is recovered via-recovery. The reference prover's measured time and memory (Reference parameters) are those of a desktop machine, and no phone has been measured.
+* '''Victim-script binding.''' Clause 2 is the defence against an attacker pairing a self-generated valid <code>Cx</code> with a victim's script. An activation MUST NOT admit a proof that omits it.
+* '''Determinism.''' If any part of the source relation (for a scheme that also produces a signature or a QD4 record) uses non-deterministic material where the profile requires reproducibility, seed-only reconstruction breaks. The profile's determinism requirements MUST be tested, not assumed.
+* '''Proof size and transport.''' The reference implementation's proofs of the whole three-clause statement measure 270,068 to 274,452 bytes for the three original families, and the format admits at most 317,332 bytes; Taproot key-path proofs measure 279,732 to 282,708 bytes under a maximum of 326,548 (Reference parameters). Carried as witness data at one weight unit per byte, the largest proof with its 20-byte prefix weighs 317,352 weight units, or 326,568 for the Taproot key path. That is inside the 400,000 weight-unit standard-transaction limit, so the proof needs no raised standardness limit. Non-witness bytes cost four weight units each, so the same proof in an <code>OP_RETURN</code> carrier weighs more than a million weight units; that carrier is excluded. The proof travels in the paired proof transaction, which serves a legacy input that carries no witness of its own (Transaction transport). Recursion does not help an ordinary spend: it aggregates many proofs into one and cannot shrink one, and each transaction is independently valid. An activation MUST re-measure the pinned circuit for every supported family.
+
+* '''Verifier cost.''' The companion conditional-spending proposal makes worst-case verification work '''and peak verifier memory''' an admission criterion on the same terms as proof size, bounded per proof and in aggregate at the per-block limit. The aggregate memory bound is the per-proof figure multiplied by the number of proofs the per-block ceiling admits, and the cost table carries no separate memory field. The quiet-machine measurement of 10 December 2026 gives a per-proof verify time of 14.8 to 21.4 ms for the three original families and 18.2 to 22.3 ms for the Taproot key path. The conditional-spending proposal states the per-block proof cost ceiling as a deployment value; the reference values admit 8 proofs of the three original families in a block, or 4 Taproot key-path proofs. The Taproot cost row of 100,000,000 units is ruled (9 December 2026) and stays as ruled; whether the measurement confirms it is an open item (ruling of 10 December 2026). The other rows and the ceiling are not ruled. In that measurement a node that verified a block of eight proofs peaked at 94.7 and 105.6 MB resident with one verification thread and at 59.8 and 76.8 MB with eight, and a node that verified a block of four Taproot key-path proofs at 81.9 and 87.1 MB and at 60.8 and 60.7 MB. Memory was sampled every 50 ms in runs of 20 to 177 ms, so a peak can be missed, and the blocks were timed at a load of 56 to 228 because the test makes its proofs just before it times them. A malformed proof is refused before the costly check, as stated under "Reference parameters". A proof that passes every check before the composition check cost the full verification time until the verifier evaluated the control columns directly; an all-zero proof of that kind is now refused in 31.5 to 33.3 ms for a 2^16-row statement and in 17.1 to 18.0 ms for the Taproot key-path statement, on a quiet machine. The work a refused proof can force is bounded by the cost row of its lane: a verifier MUST NOT spend more on a proof it refuses than on a proof it accepts. A proof built to be slow to refuse has been measured before that change under load and after it on a quiet machine (Reference parameters). Verifier-only peak memory, and the confirmation of the Taproot cost row, are '''TBD''' and MUST be established before activation is proposed; a per-proof measurement alone does not satisfy that criterion.
+* '''Proven bound.''' The security level of an admitted proof system is counted under a proven soundness bound, with grinding counted as zero (Proof-system requirements). The capacity conjecture for FRI is not accepted as a basis for the level. The registry entry MUST record every assumption that remains, including the random-oracle treatment of the hash, and every part of the bound that rests on the implementer's own derivation. Independent review is a precondition of activation.
+* '''Journal privacy and same-wallet unlinkability.''' Proving the statement in zero knowledge with respect to the '''seed''' is not sufficient. A proof system also publishes a journal, meaning its public inputs and any committed intermediate values, and that journal can destroy a privacy property the record layer was designed to preserve.
+
+: The watermark scheme this factor shares a commitment with makes unlinkability normative: QD4 §12.1 requires that revealing one record MUST NOT permit recognition of other records from the same wallet, §15 that a reveal discloses the opened leaf but not other leaves, and §20 that scan tags from one wallet are computationally unlinkable without the scan key. A verifier that satisfies every clause of this statement can still breach all three if it journals the wrong intermediate.
+
+: The specific hazard is that the derivation chain contains values that are '''constant per wallet''' rather than per spend. A commitment to the seed-derived root is identical across every proof that wallet ever produces, so journaling it links all of them. That is the strongest form of linkage, and worse than any single reveal. Journaling the intermediate per-step commitments of the BIP32 chain is weaker but still leaks shared-ancestor structure and HD position across spends.
+
+: An activated entry for this factor therefore MUST:
+
+:# limit the public journal to values that are already public on-chain or already unique to the spend. The registered record and the derived address are sufficient for the statement above;
+:# keep every intermediate derivation-chain commitment, and any commitment to a per-wallet root, '''internal''' to the proof: enforced by in-circuit equality constraints and blinded, never published as a public field;
+:# never journal the derived public key, its serialization, its hash, or any per-step scalar; and
+:# ship a '''negative test on the journal itself''' asserting that none of those values appears in it, alongside the positive vectors. An untested journal-privacy property MUST NOT be claimed by a registry entry.
+
+: This is why the reference composition is a single monolithic proof rather than independently verified segments: a segmented architecture publishes each segment's linking commitment so the next segment can be tied to it, which is precisely the leak above. An implementation MAY use any topology whose journal satisfies the requirements in this section.
+
+* '''Seed compromise.''' The factor protects a quantum-recovered child key, not a stolen seed. An attacker with the seed reconstructs everything.
+
+==Test Vectors and Reference Code==
+
+An activation MUST ship, and independent implementations MUST agree on:
+
+* seed-to-authority-secret vectors (QD4 §10 derivation);
+* '''commitment parity''' vectors: <code>secret → Cx</code> byte-identical to the pinned commitment function and the conditional-spending <code>commitment_id</code>;
+* BIP32 derivation vectors (hardened and non-hardened) for the standard test seeds;
+* script-construction vectors for P2PKH, P2SH-P2WPKH, P2WPKH and the BIP86 Taproot key-path, the last including the three BIP86 test vectors, one with odd <code>y(P)</code>;
+* Taproot key-path negatives: a tweak at or above <code>n</code>, <code>q = 0</code>, the secret negated on the wrong parity, the untweaked internal key in the script, and a proof of each other family under the Taproot statement and the reverse, each rejected;
+* a transaction-identifier negative: a legacy spend re-encoded after the proof was made, rejected with that proof;
+* a '''negative''' vector proving the foreign-seed-with-victim-script case is rejected;
+* PPIH-binding, wrong-commitment, wrong-path and transaction-substitution negatives;
+* a '''journal-privacy''' negative asserting that the public journal contains no intermediate derivation-chain commitment, no per-wallet root commitment, and no derived public key, serialization or hash;
+* a '''cross-spend unlinkability''' vector: two proofs from the same seed at different derivation positions, whose journals share no value that would identify them as one wallet's;
+* the full QD4 §24 vector families where a QD4 registration authorizes the same secret;
+* '''forged-witness''' tests: for every clause, every join between sub-computations, every bus and every lookup rule, a false witness is proved by a prover whose own checks are disabled, and the verifier rejects the resulting proof. A test in which the honest prover refuses the false witness leaves the verifier unexercised and does not count;
+* '''canonical-encoding''' negatives: a non-canonical field element in a public input, and a second encoding of a value at each handoff between sub-computations, each rejected;
+* a '''network-binding''' negative: a record whose network identifier differs from the verifier's chain rejected, with a positive vector on each network;
+* a '''masking''' test: two proofs of one spend under two parameter sets shown to share no mask value;
+* a seed-length vector: a 64-byte witness seed proved, and a seed of any other length refused by the prover;
+* '''held-value''' negatives: for every value that one sub-computation saves and a later one reads, a witness that changes the value between the two is proved by the dishonest prover and rejected;
+* '''boundary''' vectors for every less-than check: the modulus less one accepted, and the modulus and the modulus plus one refused;
+* '''family-binding''' negatives: each supported family's proof under each other family's statement, and one key hash presented in each other script shape, each rejected;
+* record negatives: an unknown source profile, an unsupported source family, and a batch record with item index 2^25, each refused, with item index 2^25 - 1 and leaf 63 accepted;
+* a reproducibility test: the production prover run repeatedly on one set of inputs and entropy gives one proof; and
+* worst-case proving and verification benchmarks and the proof-size bound.
+
+The reference implementation proves the complete three-clause statement in one STARK for P2PKH, P2SH-P2WPKH and P2WPKH, and for the Taproot key path on its own geometry (Reference parameters). At its round-three measurement 96 forged-witness or malformed-proof cases went through the production verifier: 90 were rejected, 5 were accepted second witnesses for the same statement with unchanged public outputs, and 1 was an honest control. The later rounds added cases for the two further families.
+
+A second, independent implementation exists: an earlier build of the same statement for P2WPKH on a different proof engine, frozen and kept for this purpose. The two verifiers cannot read each other's proofs, so the two are compared on a shared set of statement vectors: 10 positive and 34 negative, generated by a script that uses neither engine. The results are as follows.
+
+* Positive vectors. Both implementations agree with the vector file on all 10: the script, the HASH160, the authority secret and <code>Cx</code>, with every constraint satisfied, and each implementation proves and verifies all 10 with its own engine. The second implementation's node entry point fixes coin type 0 and cannot be given the two test-network vectors; its circuit satisfies them.
+* Negative vectors. The reference implementation rejects all 34. The second implementation rejects 27. It cannot express 5: the vectors in which the record names another network, account, branch or index than the address, and the vector with another amount, because the locator, the network and the amount are outside its public inputs. It does not refuse the 2 vectors with a non-canonical <code>Cx</code> limb, although its constraints are violated for them.
+
+The set does not cover the following. Every vector is P2WPKH, so the P2PKH and P2SH-P2WPKH statements have no shared vector. The transaction digest in each vector is an arbitrary 32 bytes, so the set does not test how a verifier computes the PPIH. Five classes of false witness lie inside the trace and cannot be written as public inputs; each implementation needs its own forged-witness tests for them, and the second implementation has them for one class. The set contains no proof bytes. The second implementation runs a different engine at different parameters, so the agreement requirement above is not yet met for the reference proof system: a second implementation that verifies proofs of the reference format is still required.
+
+A risc0 guest and a host-testable core of the pure statement logic also exist; the commitment is parity-locked to the chain and the derivation and script relations are locked against independent BIP32/BIP86 vectors.
+
+==Backward Compatibility==
+
+This factor is additive. Nodes that do not implement it treat a carried proof as data. It changes no existing rule until an activation pins it. It coexists with other registered factors: a profile may register several under distinct proof-system identities, subject to the per-proof-system auth-mode mapping the conditional-spending proposal requires. A transaction whose inputs use different factors is handled per that mapping; where a single bundle admits one proof system only, such a transaction is split by the wallet.
+
+==Reference Implementation==
+
+The reference implementation is at https://github.com/QSAVE/bitcoin-qsave, branch <code>qsave</code>, commit <code>4563d3871d116b7ca41f74492918d3260d5cf78c</code>. It holds the unified STARK engine and its statement for the four source families, the Taproot key path among them, under <code>src/consensus/qsave/seedproof/</code> and <code>src/consensus/qsave/stark/</code>, and it calls the verifier from block and mempool validation. The verifier evaluates the public control columns directly at the out-of-domain point, and the prover samples its masks by rejection. The earlier reference guest, host harness and pure statement core are maintained with the QSAVE specifications. This BIP is normative for the relation and for the requirements a proof system must meet; the reference parameters are the values the registry entry pins once they are final.
+
+==Changelog==
+
+* '''0.1.16''' (2026-12-11): Public form. References that a reader outside the project cannot open are removed: the reference implementation is named one way, with its repository, branch and commit stated once, and statements about it are in the present tense. Limits that were stated as one author's own work now read as not independently reviewed. No rule, number, byte value or reason string changes.
+* '''0.1.15''' (2026-12-11): Release from protective recovery by this proof is stated as admitted (ruling of 10 December 2026), where the text said proposed. No rule of this draft changes.
+* '''0.1.14''' (2026-12-10): The figures of the reference implementation before the direct evaluation of the control columns stay in the reference paragraph as its record. Verifier-only and prover-only peak memory are still TBD. No rule of the proof statement changes.
+
+* '''0.1.13''' (2026-12-10): '''Text brought to the reference implementation.''' The verifier evaluates the public control columns directly at the out-of-domain point, with the proof format and every verdict unchanged. The earlier figures stay as the record of the reference implementation before the change. '''Ruling of 10 December 2026.''' A wallet MUST NOT send the seed, the proof witness, a private key or any value from which they can be computed to another device or service to have a proof made; a seed proof is made on the device that holds the seed, and a device that cannot make one uses the registered signing key. No rule of the proof statement changes.
+
+* '''0.1.12''' (2026-12-10): '''Term (ruling of 10 December 2026).''' The word for the end of registration is retired in the text a person reads, because it suggests a deadline for coins and no coin is lost at that height. The text now reads "advance registration ends" and "registered in advance". One sentence is added to the Motivation: nothing is lost when advance registration ends. No rule of this draft changes, and earlier changelog entries are left as written.
+
+* '''0.1.11''' (2026-12-10): Nine files of staged-proof code are out of the consensus library. The code kept for the withdrawn registered-commitment rule is removed. The test wallet creates 24 words by default. The state of the forged-proof suite since the change of verifier order is stated. No rule of this proposal changes.
+
+* '''0.1.10''' (2026-12-09): The normative text is brought to the reference implementation where the reference implementation's behaviour is the rule, and to the rulings of the evening of 9 December 2026. '''Ruling.''' Registered commitment: the rule that the proof name the <code>Cx</code> of a registered record is withdrawn. No text for it is added, and "Public inputs" states that the seed proof stands with no registration. '''Text brought to the reference implementation.''' The position on 12-word seeds, stated as proposed. The binding public input is a tagged hash of the PPIH, and of the release message for a release. The consensus limit of 400,000 bytes on a bundle is stated beside the relay limit. The preamble tags of the four families and the proof's magic bytes. The aggregate memory bound is the per-proof figure multiplied by the proofs a block admits. The work a refused proof can force is bounded by the cost row of its lane. '''Removed.''' The sentence that let the recovery-lane prover use another proof system because the recovery lane was verified off-chain: a release by this proof is verified by consensus, with the verifier of a spend.
+
+* '''0.1.9''' (2026-12-09): Statements about the reference implementation brought up to date. '''Verifier cost''': the Taproot cost row of 100,000,000 units is ruled, so a block holds four. No rule of this proposal changes.
+
+* '''0.1.8''' (2026-12-09): Revised to the rulings of 9 December 2026. '''Taproot key path''': added as a family with its own geometry at 2^17 rows, the three other families unchanged; stated the statement (BIP86 path, TapTweak with no script tree, <code>t &lt; n</code>, the output key) and the reference figures, marked under review, with the query count of 30 or 31 not chosen and 100.12 proven bits at 30. '''Transport''': the proof travels in the paired proof transaction; the carrier TBD is removed. '''Message binding''': the message the PPIH commits to binds the spend's transaction identifier, with no change to the circuit. '''Expected commitment''': on a spend the spender names <code>Cx</code> and the proof binds it; the release rule with no expected commitment is pointed to as proposed. '''Verifier''': the reference implementation calls it from validation; a malformed proof is now refused before the costly check; the per-block ceiling is pointed to.
+
+* '''0.1.7''' (2026-12-08): Brought up to the reference implementation as it stands on 8 December 2026. '''Reference parameters''': proof format byte <code>0x09</code>; 2,515 constraints per row; three source families, P2PKH (BIP44), P2SH-P2WPKH (BIP49) and P2WPKH (BIP84), with the family bound in the proof and cross-family proofs refused; the Taproot key path not built and left as an open decision; proofs of 270,068 to 274,452 bytes under the 317,332-byte maximum; the proven level recomputed for the new constraint count, 101.59 to 102.89 bits; quiet-machine times. '''New normative requirements''': a value carried between sub-computations is held on every row; a constant used by a range check is exact; a batch record's item index is below 2^25; the verifier a node links has no mode that omits a clause; an unknown source profile is refused; a non-canonical <code>Cx</code> is refused. '''Prover''': requirement 3 restated: the prover is a deterministic function of its inputs and its entropy, and may be hedged. '''Two implementations''': stated what the shared vector set of 10 positive and 34 negative vectors shows for each implementation and what it leaves uncovered. '''Transport''': the paired proof transaction recorded as the proposed carrier construction, with the carrier not ruled.
+
+* '''0.1.6''' (2026-12-07): Revised to the rulings of 5 and 6 December 2026 and to what the reference implementation has shown. '''Deployment''': the factor activates together with conditional spending and protective recovery. '''Security level''': counted under a proven bound, with the FRI capacity conjecture not accepted and grinding counted as zero. '''Transport''': the proof is carried as witness data against the 400,000 weight-unit limit; the carrier requirements are stated and its construction is TBD; the <code>OP_RETURN</code> analysis is reduced to the reason that carrier fails. '''Reference parameters''': added the values of the unified engine at a named commit, replacing the 289,449-byte measurement of the earlier shape: Goldilocks base field, cubic extension challenge field, FRI at rate 1/128 and arity 4 with 30 queries, SHA-256 Merkle commitments, a proven level of 101.6 to 102.9 bits, a proof of about 274,000 bytes with a 317,332-byte maximum, P2WPKH coverage. '''New normative requirements from the reference implementation''': one accepted encoding for every value entering the commitment function and for <code>Cx</code>; rejection of a record for another network; a 64-byte witness seed; constraints combined with randomness drawn after the trace commitment; challenges from a field large enough for the proven level, with 64-bit and 128-bit fields recorded as insufficient; masking randomness bound to the proof version, parameters and public inputs; forged-witness tests. '''Hiding''': stated what the reference implementation establishes, statistical zero knowledge for field elements and digest hiding under a random-oracle assumption, with the bar left open and no claim of perfect hiding. Stated that the account index is public and that hiding it needs a record-format change. Stated that coins with no seed phrase leave protective recovery by release on evidence. Removed the reference to the pre-committed recovery route, which the protective-recovery proposal no longer has.
+
+* '''0.1.5''' (2026-12-05): Removed every reference to rotation. The motivation, the clause 2 rationale, the verifier note and the compatibility section no longer describe or rely on a rotated input. The three-clause statement is unchanged.
+
+* '''0.1.4''' (2026-08-13): Added journal privacy and same-wallet unlinkability to Security Considerations, with a matching proof-system requirement and two test vectors. Proving the statement in zero knowledge with respect to the seed is not sufficient: the proof system also publishes a journal, and a commitment to the seed-derived root is constant per wallet, so journaling it links every proof that wallet ever produces. That would breach QD4 §12.1, §15 and §20, which make same-wallet unlinkability normative at the record layer. An activated entry must keep intermediate derivation-chain commitments internal and blinded, must not journal the derived public key or its hash, and must ship a negative test on the journal itself. Records the reason the reference composition is monolithic rather than segmented (ruling, 13 August 2026): a segmented topology publishes each segment's linking commitment, which is exactly the leak.
+* '''0.1.3''' (2026-08-13): Corrections from an audit. '''Commitment function''': the reference is QD4 authority profile <code>0x02</code> (<code>QD4-POK-v2</code>, round-constant Poseidon over an injective 8x32-bit packing), agreed by three implementations; profile <code>0x01</code> (TraceHash) is superseded and MUST NOT be admitted. The previous text named the superseded primitive, which QD4 1.2.3 and the 9 August commitment swap had both replaced. '''Public inputs''': added the QD4 record header and locator, without which a verifier cannot check that the prover's <code>leaf_context</code> is the registered one, and added five normative bindings the statement depends on - record reconstruction, path-locator consistency, leaf-context/script agreement, one seed across both derivations, and verifier-computed PPIH. Recorded that the suite has two vocabularies for the same objects and that an activation must pin one. '''Entropy''': stated QD4's 256-bit floor and that the circuit cannot enforce it, since a BIP39 seed does not reveal its mnemonic's entropy; an activation must take one of three stated positions. '''Transport''': replaced the not-yet-measured claim with the production-shape measurement - 289,449 B exact, 173-236 ms verify, under 1 MB working set - which puts a witness carrier inside standard transaction weight, with the caveat that the measured lane does not yet enforce clauses 1 and 2 in-circuit and an activation must re-measure the pinned circuit. Added the aggregate per-block verifier-memory figure as an explicit TBD. Removed the <code>Created</code> header per BIP 3.
+* '''0.1.2''' (2026-08-09): Transport analysis corrected for current relay policy (the Bitcoin Core 30 data-carrier relaxation): the binding cap on a non-witness carrier is the standard-transaction weight (~99 kB of proof), which every measured proof already exceeds — the composed first clause alone is ~294 kB. Witness carrier standard to ~390 kB at one weight unit per byte; whether the full three-clause proof fits without raised limits awaits its measurement. Noted that legacy inputs carry no witness, so the witness-carrier construction (envelope spend or fork-defined carrier) is an activation-profile decision.
+* '''0.1.1''' (2026-08-09): Header normalization: Type aligned to Specification, matching the other suite drafts; Created field added.
+* '''0.1.0''' (2026-08-08): Initial draft. Lifts the three-clause statement, public/private inputs, one-commitment-object rule, C++-verifier expectation, and transport and test-vector requirements from the QSAVE seed-proof implementation plan and the locked reference guest into a normative BIP. Proof system deferred to the registry; on-chain verifier expected C++; witness carrier favoured for transport.

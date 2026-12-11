@@ -1,0 +1,885 @@
+<pre>
+  BIP: ?
+  Layer: Applications
+  Title: Quantum Watermarks and Automatic-Factor Registry
+  Authors: James Tagg <james@taggs.com>
+  Status: Draft
+  Type: Specification
+  Assigned: ?
+  License: BSD-3-Clause
+  Version: 0.3.20
+</pre>
+
+==Introduction==
+
+===Abstract===
+
+This document defines a common framework for quantum watermarks: cryptographic commitments, registered in advance, that can later be opened to support post-quantum spending or a protective-recovery claim. It also defines the requirements and approval boundary for treating a proof family as an automatic second factor under the QSAVE conditional-spending proposal.
+
+A watermark has value even when Bitcoin consensus does not recognize it as an automatic spend factor. A consensus-approved factor may permit a direct owner-controlled spend. A valid but non-consensus watermark instead follows protective recovery and affects the claim's provisional release, reserve, bond, and challenge period. An unrecognized or invalid watermark supplies no automatic advantage, but does not prevent a claimant from presenting other evidence.
+
+This is an application-layer specification. It defines watermark formats, evidence classes, and immutable factor-registry artifacts that a separate consensus proposal may pin. It does not itself activate any factor in Bitcoin consensus. An activated consensus proposal MUST pin the exact registry version, verifier, proof statement, encodings, test vectors, and cost limits it accepts.
+
+This proposal is the factor-registry BIP in the QSAVE suite, which has four drafts in the emergency deployment. The conditional-spending proposal defines universal scope and transaction consequences. This proposal defines which proofs may satisfy that second-factor rule and which watermark results remain evidence for protective recovery. The seed-derivation proposal specifies the direct root proof for the standard hierarchical-deterministic wallet families. The protective-recovery proposal consumes those evidence results. The P2MR zk-STARK proposal is a fifth draft, outside the emergency deployment, that defines a candidate post-quantum-native path. The other QSAVE drafts do not yet have assigned BIP numbers, so their dependencies are stated in the body.
+
+===Copyright===
+
+This document is licensed under the 3-clause BSD license.
+
+===Motivation===
+
+Before a quantum break, a holder may possess secrets and signing authority that a later quantum attacker will not possess. A timestamped commitment can preserve evidence of that difference without publishing the protected address, wallet seed, post-quantum public key, or recovery instructions at registration time.
+
+No single watermark format should obtain consensus authority merely through popularity or branding. A bare timestamped hash proves only that some data existed. It does not prove that the writer controlled the protected coin, that the later reveal is complete, or that the reveal authorizes the transaction being mined.
+
+At the same time, requiring every useful watermark to become a Bitcoin consensus rule would prevent experimentation and could block deployment of the broader protective-recovery system. This proposal therefore separates four statuses:
+
+# consensus automatic;
+# recovery automatic;
+# scored evidence; and
+# unrecognized or invalid.
+
+The separation allows Bitcoin consensus to remain narrow while recovery programs compare different watermark designs and apply different risk-calibrated release schedules.
+
+==Design==
+
+* Define the minimum semantic content of a quantum watermark.
+* Preserve confidential single-asset and batched commitments.
+* Distinguish commitment existence from proof of control.
+* Make automatic-factor approval deterministic and consensus-pinned.
+* Cover every <code>UNMIGRATED_TWO_FACTOR_REQUIRED</code> input selected by the conditional-spending proposal, without an address-type exemption.
+* Allow non-consensus watermarks to carry measured recovery value.
+* Keep actuarial percentages outside the permanent watermark record.
+* Support scheme replacement, revocation, supersession, and conflicting claims.
+* Require test vectors and independent implementations before any consensus approval.
+
+===Non-Goals===
+
+* This document does not decide lawful ownership.
+* It does not assign a recovery percentage to any watermark.
+* It does not permit QSAVE governance, a foundation, wallet vendor, or registry operator to change Bitcoin consensus.
+* It does not make an <code>OP_RETURN</code> output a spend condition by itself.
+* It does not require Bitcoin nodes to inspect legal, institutional, or personal evidence.
+
+===Terminology===
+
+'''Quantum watermark'''
+
+A cryptographic commitment registered in advance and anchored to Bitcoin or another independently verifiable timestamp. A later reveal may bind a protected asset to a post-quantum key, signed recovery message, wallet-root proof, or other claim material.
+
+'''Watermark scheme'''
+
+A fully specified record, reveal, and verification protocol identified by a stable <code>scheme_id</code>.
+
+'''Automatic factor'''
+
+A direct seed/root or source-matched watermark proof whose activated verifier establishes, without an external judgment or oracle, that protected authority controls the spent output and authorizes the exact transaction.
+
+'''Direct seed/root factor'''
+
+A proof that private wallet-seed, private ancestor, account-root or script-policy-root material derives or controls the exact spent authority and approves the exact transaction. It is registered here but is not a watermark and needs no advance registration.
+
+'''Source-matched watermark factor'''
+
+A watermark proof whose activated relation binds a commitment, registered in advance or made by an authenticated successor, to the exact spent authority and to post-quantum approval of the exact transaction.
+
+'''Evidence class'''
+
+The verified status assigned to a watermark reveal. An evidence class describes what the reveal proves; a separate recovery policy maps that class to release and reserve terms.
+
+'''Externally authenticated evidence'''
+
+Evidence secured outside Bitcoin's direct chain record by controls such as encryption, digital signatures, trusted timestamps, authenticated logs, or evidential chain-of-custody systems. It may be strong evidence in a legal or investigative setting while remaining unavailable or unsuitable as a deterministic Bitcoin consensus input.
+
+'''Advance registration end height'''
+
+The block height or chain event after which a classical signature or newly created watermark may no longer establish pre-quantum control. Advance registration ends at this height: it is the last block at which a new registration is accepted, and a registration made before then stays valid at every later height. Nothing is lost when advance registration ends: an owner who has not registered spends by the seed proof where it applies, or recovers the coin via recovery, and that claim does not expire.
+
+'''Authenticated successor mark'''
+
+A commitment created after advance registration ends as part of a transaction already authorized by an activated automatic factor or post-quantum-native path. The new mark inherits authority through that consensus-verified transition, not through a new classical signature alone.
+
+===Watermark status model===
+
+{| class="wikitable"
+|-
+! Status
+! Meaning
+! Transaction consequence
+! Recovery consequence
+|-
+| Consensus automatic
+| Activated nodes verify the complete factor under a pinned consensus profile
+| May authorize a normal spend
+| No protective recovery required
+|-
+| Recovery automatic
+| Deterministic recovery verifier accepts the reveal, but Bitcoin consensus does not
+| Protective recovery required
+| Machine-verifiable release under the active recovery policy
+|-
+| Scored evidence
+| The reveal proves limited facts but requires human or institutional assessment
+| Protective recovery required
+| Provisional or staged release, reserve, bond, and challenge period
+|-
+| Unrecognized or invalid
+| No approved verifier result
+| Protective recovery required
+| No watermark-based preference; other evidence may still be submitted
+|}
+
+The same watermark scheme MAY receive different statuses in different deployments or versions. A recovery program MUST NOT describe a scheme as consensus automatic unless the active Bitcoin deployment actually recognizes it.
+
+==Rationale==
+
+Watermarks and direct root proofs solve different parts of the same authorization problem. A direct root proof derives the spent authority from private wallet material. A watermark commits separate authority before advance registration ends, or carries that authority forward through an authenticated successor transaction. Both can become automatic factors only when every node can verify the exact source relation and transaction authorization. Weaker records remain useful in recovery, where their weight can be challenged and assessed without turning a legal judgment into a Bitcoin consensus rule.
+
+==Specification==
+
+The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, and MAY are to be interpreted as described in RFC 2119.
+
+===Semantic watermark requirements===
+
+A watermark scheme MUST define all of the following:
+
+* a unique <code>scheme_id</code> and version;
+* network and chain binding;
+* an on-chain anchor or independently verifiable timestamp;
+* canonical record encoding;
+* canonical reveal encoding;
+* protected asset descriptor construction;
+* commitment and domain-separation rules;
+* supported post-quantum algorithms or proof systems;
+* source-control proof, if any;
+* recovery-destination or authorization-message binding;
+* single-asset and batch semantics, if batches are supported;
+* revocation and supersession rules;
+* duplicate and conflicting watermark handling;
+* privacy properties and expected disclosure;
+* positive and negative test vectors; and
+* verification cost limits.
+
+An automatic-factor entry MUST additionally define its supported source classes, executed-path rule, source-binding mode, exact <code>pq2f_transaction_message</code>, and claim-to-input mapping. A factor cannot obtain universal scope by claiming support for “Bitcoin addresses” in general. It must state and test the exact relation for each supported P2PK, key-hash, script-hash, threshold, P2TR, P2MR, or other path.
+
+The record MAY be compact and opaque. The reveal MUST provide enough information for the applicable verifier to recompute every commitment and check every required signature, proof, Merkle path, network identifier, and advance-registration condition.
+
+===Logical commitment===
+
+The following is a logical model rather than a final byte encoding:
+
+<source>
+asset_hash        = TaggedHash(scheme_tag || "/asset", canonical(asset_descriptor))
+authority_hash    = TaggedHash(scheme_tag || "/authority", canonical(authority_material))
+context_hash      = TaggedHash(scheme_tag || "/context", canonical(claim_context))
+reveal_hash       = TaggedHash(scheme_tag || "/reveal", canonical(reveal_without_anchor))
+leaf_hash         = TaggedHash(scheme_tag || "/leaf",
+                               salt || asset_hash || authority_hash || context_hash || reveal_hash)
+</source>
+
+For a single-asset mark, the on-chain commitment root equals <code>leaf_hash</code>. For a batch mark, the record commits to a Merkle root of ordered leaves. Salts MUST provide at least 256 bits of hiding strength, MUST NOT be reused across leaves, and MUST be either fresh output of a cryptographically secure random generator or domain-separated pseudorandom output derived from a protected high-entropy secret root. The second form permits deterministic seed-only restoration, as in QD4, without weakening the hiding property against an observer who does not know the root.
+
+===QD3 and QD4 status===
+
+The QD3 v3 reference specification defines a 76-byte confidential candidate using a salted single leaf or Merkle-batch root. Review of the released QD3 registration flow and that confidential draft found six defects: a fresh post-quantum key not derived from the wallet seed, a separately random salt required to open the commitment, an optional classical source-control proof, a short checksum misdescribed as anti-front-running protection, no complete authorization of the later Bitcoin transaction, and confidential batches dependent on an off-chain membership manifest. Losing the independent key or salt could make a record unusable even when the holder retained the wallet seed.
+
+The successor specification, QD4, corrects these: every supported HD record is derived deterministically from the wallet seed under domain-separated HKDF, the source-control proof is mandatory, registration and transaction authorization are distinct signed messages, the on-chain record is 68 bytes in the standard format or 80 bytes in the checkable (0x43) format, and deterministic 64-leaf batches need no off-chain manifest. Existing QD3 records retain whatever evidentiary value their exact version and reveal material support; they MUST NOT be parsed or reinterpreted as QD4. A QD4 registry entry is a new scheme entry, not an in-place replacement of a QD3 entry. The QD4 final vectors and reference implementation are '''TBD'''.
+
+QD5 Profile S pins the signature-authority profile that QD4 reserves. The owner registers a QD4-format record, 68 bytes in the standard format or 80 bytes in the checkable format, which commits a hash-based signing key derived from the wallet seed. At the spend the owner reveals the opening and the public key and signs the transaction message. The signature scheme is SLH-DSA (FIPS 205) with the parameter set SLH-DSA-SHA2-128s. The <code>authority_profile</code> byte is '''TBD''' and waits for the assignment of the profile identifiers. The reference implementation uses <code>0x03</code>, as a reference value. Profile S is the registered route of the emergency deployment. This document names SLH-DSA for what QD5 Profile S itself uses. The post-quantum signature standard for Bitcoin outputs is the subject of BIP 360 and is outside this suite.
+
+===Automatic wallet registration===
+
+The deterministic seed-only derivation that distinguishes QD4 exists so that a wallet can create marks without asking the user to manage any registration state. This proposal therefore recommends registration as a property of wallet software, not a user action:
+
+* A wallet supporting a seed-derived watermark scheme SHOULD create marks for its supported HD profiles automatically, using the scheme's deterministic batch format where available, subject to the holder's disclosed consent and a stated on-chain fee policy. The intended coverage model is that protection tracks wallet upgrades rather than holder awareness of any particular scheme or service — for upgrades before advance registration ends; afterward, a new mark can gain automatic standing only through an authenticated-successor transaction under the registry rules below.
+* A mark's validity MUST NOT be conditioned on the payment of any service, registry or protocol fee. A watermark whose derivation, source-control proof and anchor satisfy the registered scheme is valid regardless of who funded it or what services were purchased around it. Registry operators MAY charge for services around a mark — indexing, lookup, monitoring, claim assistance — but a verifier MUST treat an unpaid mark and a paid mark identically.
+* Because automatic registration spends the holder's funds on anchoring transactions, a wallet MUST disclose its fee source, batching policy and anchoring frequency, and MUST allow the holder to disable automatic registration.
+* A wallet MUST NOT send the seed, the proof witness, a private key or any value from which one of them can be computed to another device or service in order to have a proof made (ruling of 10 December 2026). A seed proof is made on the device that holds the seed. A device that cannot make one uses the registered signing key, which is one reason a wallet registers in advance.
+* Automatic registration cannot reach holders whose wallets are never opened again. The recovery-policy interface in this proposal is the path for those holders; automatic registration narrows the population that needs it, and MUST NOT be described as replacing it.
+
+===Evidence requirements===
+
+====Commitment existence is not ownership====
+
+Anyone can place a hash in an <code>OP_RETURN</code> output. A watermark record alone proves only that the commitment existed by a block height. It gains evidentiary force from what the reveal proves.
+
+A reveal MAY establish one or more of the following facts:
+
+* a post-quantum public key and signature were committed before advance registration ends;
+* a recovery message was signed by the protected address or required script authority before advance registration ends;
+* a claimant knows a wallet seed or protected root that derives the asset authority;
+* a committed destination was selected before advance registration ends;
+* the reveal belongs to a committed single leaf or batch root; or
+* an institution authenticated specified records before advance registration ends.
+
+Each evidence class MUST list exactly which facts its verifier establishes and which facts remain assumptions or matters for adjudication.
+
+====Classical signatures made in advance====
+
+A classical signature may support a high evidence class only when the verifier establishes that the signed message was committed before advance registration ends. A signature first produced after advance registration ends proves signing capability, not prior control.
+
+Wallets MUST NOT reveal an otherwise concealed classical public key merely to create a watermark unless the holder has explicitly accepted the resulting long-exposure risk.
+
+====End of advance registration and authenticated continuity====
+
+A source-matched watermark used as a consensus automatic factor MUST have one of two activated provenance modes:
+
+# <code>PRE_CUTOFF</code> (the build's name for the mode of a record registered in advance): its commitment was anchored no later than the active <code>watermark_cutoff_height</code> (the build's field name for the advance registration end height), and its source-control proof satisfies the registered rule for records registered in advance; or
+# <code>AUTHENTICATED_SUCCESSOR</code>: it was created in a transaction whose relevant inputs were already authorized by activated automatic factors or post-quantum-native paths, and that transaction committed to the new factor authority and successor outputs.
+
+An ECDSA or Schnorr signature made after advance registration ends cannot, by itself, establish either mode. Otherwise a quantum attacker could recover the classical key, register a new mark, and manufacture the second factor this suite is intended to require.
+
+Authenticated continuity allows a holder to create classical successor outputs without losing the second-factor path, although wallets SHOULD migrate directly to post-quantum-native outputs when practical. The emergency deployment has no authenticated-continuity mode: the index accepts no new record after advance registration ends, and a record mined later is never a factor. A classical output created after advance registration ends has the seed-derivation factor where it is of a listed wallet family, and has no registered factor. A later deployment that adds the mode MUST bind, in each successor entry, the exact creating transaction, output index, scriptPubKey, factor authority, registry version and activation identifier.
+
+'''Committed-key addresses (ruled, not yet implemented).''' A ruling of 10 December 2026 serves new keys and scripts created after advance registration ends by committed-key addresses: the new coin's own script commits to a hash of any SLH-DSA key, for a single-key SegWit script, a plain multisignature script and a Taproot leaf. The reference implementation has none of this, and nothing below is current behaviour. Every tag, byte value and layout below is '''proposed'''. Five points of the design are recommendations and are not ruled: the three forms, the exclusion of 160-bit forms, the wait for general scripts, the absence of a revocation record and the name.
+
+# '''Why a record signed by a registered key is refused.''' An earlier ruling asked that an owner who registered in time may use that key to register new keys and scripts later. A record of that kind fails: a party who registered a key of their own in time can sign the same kind of record for a victim's new address, and a new address is a hash that names no owner, so a node has no ground to choose between two such records. This ruling replaces that mechanism.
+# '''The commitment.''' <code>c = TH("QSAVE/v1/controller", byte(network_id) || salt(32) || byte(entry_count) || entries)</code>, where each entry is <code>key_position(1) || authority_hash(32)</code> and <code>authority_hash</code> is the registry's hash of an SLH-DSA public key, <code>TH("QD4/v1/authority", byte(authority_profile) || public_key)</code>. <code>key_position</code> names the classical key of the script that the committed key stands behind. A wallet derives the committed key and the salt from its seed.
+# '''Where it sits.''' Three templates: a P2WSH of <code>&lt;c&gt; OP_DROP &lt;key&gt; OP_CHECKSIG</code>; a P2WSH of <code>&lt;c&gt; OP_DROP OP_m &lt;key&gt;…&lt;key&gt; OP_n OP_CHECKMULTISIG</code>; and a P2TR output whose script tree holds one leaf <code>OP_RETURN &lt;c&gt;</code>. Forms that rest on a 160-bit hash (P2SH, P2WPKH, P2PKH) are left out.
+# '''The spend.''' The factor of the registered route carries an opening of a second kind: the salt, the entries and, for the Taproot form, the internal key and the path from the commitment leaf. A node recomputes <code>c</code>, checks that the spent script has the exact template shape with <code>c</code> in its place, or that the internal key tweaked by the tree root equals the output key, and for each classical key that signed requires the revealed SLH-DSA key to hash to the entry at that key's position and verifies its signature over the transaction message. No record is anchored, and a node looks nothing up.
+# '''Any key.''' The committed key is any SLH-DSA-SHA2-128s key that the script commits to. It need not be a key registered in advance, and a person who never registered can make such an address.
+# '''What it does not reach.''' Scripts with branches, such as Lightning commitment outputs and swaps, wait for the direct-spend rule. A lost committed key leaves the coin with the route via-recovery, by release on evidence; the three templates are outside the wallet families of the seed proof.
+
+The conditional-spending proposal states, under "Relationship to BIP 360", that this form yields to a native quantum-safe address type when Bitcoin adopts one. The form names SLH-DSA-SHA2-128s because the registered route of this registry uses it; the signature scheme of Bitcoin's own output types is the subject of BIP 360.
+
+A node validating a <code>PRE_CUTOFF</code> factor finds the anchored record in the registration index that the conditional-spending proposal defines: the node's own index of registration records mined no later than <code>watermark_cutoff_height</code>, updated as blocks connect and disconnect, and kept by pruned nodes. The record is therefore active chain state for requirement 1 under "Requirements for consensus-automatic status".
+
+The value of <code>watermark_cutoff_height</code> is an open deployment value. Advance registration ends at its own height, set separately from the activation heights (ruling of 10 December 2026). The value is [a block height in the past / a height announced ahead of activation]. Whichever is taken, the advance registration end height MUST be lower than <code>enforcement_height</code>, as the conditional-spending proposal states under "Emergency deployment". The deployment is planned on the footing that classical keys can already be recovered. No break of secp256k1 has been published.
+
+====Anchor index====
+
+The registration index is consensus state. This subsection states it as the reference implementation builds it. A value marked '''proposed''' is a default of the reference implementation and has not been ruled.
+
+# A record carrier is an output whose script is exactly <code>OP_RETURN</code> followed by one minimally encoded push of the 68 or 80 record bytes, where the bytes pass QD4 §16 steps 1 and 2 against the registry in force: magic, version, format and length, the network identifier of this chain, a listed authority profile, a listed source profile and a correct checksum. A node indexes no other shape. The exclusion of a non-minimal push is '''proposed'''.
+# The index key is <code>TH("QD4/v1/record", record_bytes)</code>, the record hash of QD4 §17.1. The value is the height, the transaction position and the output index of the first place the record was mined. A record mined again keeps its first anchor. A checkable record (format <code>0x43</code>) has a second key under its 12-byte address tag, which is a lookup aid and decides nothing. The reference implementation writes no entry under a tag: a record on chain carries neither the script nor the source proof, so a node has nothing to check the tag against when the record is mined. It recomputes the tag from the spent script where the record is used and refuses a record whose tag differs. The table that held the second key is removed from the reference implementation.
+# A node adds a block's records when the block connects, if advance registration is still open at the block's height, and removes them when the block disconnects. The index is written in the same database batch as the unspent-output set, so the two cannot disagree after a crash.
+# A pruned node keeps the index. Validation reads no transaction index and no historical block.
+# The comparison with the advance registration end height is '''proposed''' as [height no greater than <code>watermark_cutoff_height</code> / height less than <code>watermark_cutoff_height</code>]. The reference implementation builds both and defaults to the first, which is the wording of QD4 §19.
+# Authenticated-successor records are '''proposed''' as outside the emergency deployment: after advance registration ends the index accepts no new record, and a record mined later is never a factor. The reference implementation indexes none.
+# Two valid records for one script are '''proposed''' as each accepted: a spend is valid if its factor opens any indexed record to the spent script. A private record names no script, so a node cannot know that a second record exists until someone reveals it, and a rule that the earlier anchor wins cannot be enforced.
+# A UTXO snapshot does not carry the index, and the index cannot be rebuilt from the unspent-output set. The treatment of snapshots is '''proposed''' as [snapshots are refused while a registry is in force / the snapshot format commits to the index]. The reference implementation refuses them.
+# The database records the hash of the registry the index was built for. A node that starts under another registry, or with no index, rebuilds the index from the blocks up to the advance registration end height, and refuses to start when a needed block is absent from disk. A node started with an index on disk and no registry in force refuses to start; that refusal is '''proposed'''.
+
+The index serves the registered route. A seed-derivation proof names its own <code>Cx</code>, and a node looks up no record for it. The proof stands with no registration, and no record's <code>Cx</code> is required of it, whatever records exist for the spent script (ruling of 9 December 2026, which withdraws the registered-commitment rule made earlier that day).
+
+Measured on the reference implementation with one million records: 55.4 bytes of database per record of 68 bytes and 111.7 bytes per checkable record, after compaction. Indexing a block of 2,000 records took one to three milliseconds on a loaded machine. The number of records expected before advance registration ends is stated nowhere, so the size of the index at activation is '''TBD'''.
+
+====Conflicting marks====
+
+Two valid watermarks registered in advance may conflict because of a stolen seed, compromised signer, transfer, inheritance, operational error, or malicious registration. Earliest timestamp MUST NOT be treated as conclusive ownership by itself.
+
+Where two reveals make incompatible claims over the same asset, neither may remain recovery automatic unless the scheme contains a deterministic, pre-agreed conflict rule whose security has been reviewed. Otherwise, both claims become scored or disputed evidence.
+
+===Automatic-factor registry===
+
+The registry is a versioned set of immutable entries. Each entry has the logical form:
+
+<source>
+factor_id
+factor_version
+factor_class = DIRECT_ROOT | SOURCE_MATCHED_WATERMARK
+status
+supported_source_classes_hash
+executed_path_rule_hash
+source_binding_mode
+verifier_id
+verifier_program_hash
+proof_statement_hash
+public_input_layout_hash
+transaction_message_id
+canonical_encoding_id
+cutoff_or_successor_rule_hash
+cost_table_id
+test_vector_suite_id
+activation_id
+</source>
+
+<code>status</code> distinguishes an entry that is merely available from one
+that is required for a source class. An <code>OPTIONAL</code> entry MAY satisfy
+the automatic-factor rule when supplied, while other activated factors remain
+available for the same source class. A <code>MANDATORY</code> entry or mapping
+may be required only by a later consensus deployment that commits a
+<code>mandatory_factor_policy_hash</code> under the conditional-spending
+proposal. Until that marking is active, QD5 is an optional factor and its
+absence MUST NOT by itself force all affected coins into recovery.
+
+The reference registry entry carries a status byte with the values <code>OPTIONAL</code> and <code>MANDATORY</code>. No rule of the emergency deployment reads it for an owner's entry, and a registered factor is optional for every source class whatever the byte says. The Profile S entry of the reference pool control structure is marked <code>MANDATORY</code>, which records that every pool action carries Profile S signatures.
+
+The initial candidate inventory is:
+
+{| class="wikitable"
+|-
+! Candidate
+! Intended status
+! Required statement
+|-
+| Direct HD-wallet zk-STARK
+| Consensus automatic in the emergency deployment for the source families its registry entry supports, through the entry under "Registry entry: seed-derivation factor". A candidate for the other families
+| Protected wallet root or private ancestor derives the exact spent authority and authorizes the exact <code>pq2f_transaction_message</code>; the entry must account for hardened and non-hardened BIP32 compromise paths
+|-
+| Account- or script-policy-root zk-STARK
+| Consensus automatic candidate after mode-specific review
+| Protected account or policy root controls the exact key set, threshold and executed script and authorizes the exact <code>pq2f_transaction_message</code>
+|-
+| QD4 seed-deterministic source-matched watermark
+| Consensus automatic candidate after independent review of the QD4 v1 specification
+| The seed-derived commitment registered in advance, mandatory source-control proof and committed post-quantum authority bind the exact spent output or derivation position and authorize the exact <code>pq2f_transaction_message</code>
+|-
+| QD5 Profile S seed-derived signature authority (the registered route)
+| The registered route of the emergency deployment, as an <code>OPTIONAL</code> entry. Its registry entry is under "Registry entry: QD5 Profile S", with the parameter set SLH-DSA-SHA2-128s
+| A QD4-format record anchored no later than the advance registration end height commits an SLH-DSA (FIPS 205) public key derived from the wallet seed, together with the hash of a mandatory source-control proof. The reveal opens the record against the exact spent output, and an SLH-DSA signature under the committed key authorizes the exact <code>pq2f_transaction_message</code>
+|-
+| QD5 multisignature signer records
+| Admitted (ruling of 10 December 2026). The entry is under "Multisignature second factor"
+| Each signer of a P2SH or P2WSH <code>OP_m &lt;keys&gt; OP_n OP_CHECKMULTISIG</code> script registers a QD4-format record before advance registration ends that binds the script, the policy and the signer's position; a spend carries a Profile S signature over the exact <code>pq2f_transaction_message</code> from each classical key that signed
+|-
+| QD5 Profile I independent authority
+| Outside the emergency deployment. Optional consensus-automatic candidate after profile, enrollment-privacy and independent-key review; it becomes mandatory only through a later consensus marking
+| An independently backed-up authority, with its exact source-control, registration-priority and transaction-authorization rules, binds the protected source and the exact <code>pq2f_transaction_message</code>. The existing reference code implements the lattice scheme ML-DSA-87, which is outside this deployment; a Profile I entry requires the reference to move to SLH-DSA under a new profile number with new vectors. The experimental public-source-proof profile exposes classical public-key material for some source families and is not a production activation profile.
+|-
+| QD3 source-matched watermark (released and confidential drafts)
+| Superseded as a consensus candidate by QD4; existing records remain recovery or scored evidence under their exact versions
+| The anchored commitment, reveal, source match and post-quantum authority bind the exact spent output or wallet branch and the exact <code>pq2f_transaction_message</code>
+|-
+| Project Eleven Yellowpages record
+| Not a consensus-automatic candidate. Its published v1 trust model rests on trusted-execution-environment attestation rather than a proof every node can check, so it cannot satisfy the deterministic-verification requirement below. It may be scored evidence under a recovery policy.
+| A registry entry links a protected address to post-quantum keys, with legitimacy resting on enclave attestation and an operator-held timestamp
+|-
+| Project Eleven / Binius64 BIP32 derivation proof (signature lifting)
+| Direct-root consensus automatic candidate. A working unaudited prototype exists with published benchmarks; consensus status still requires a fixed statement, verifier, encodings, costs and vectors, and an on-chain artifact size Bitcoin can carry.
+| Extended private key material above a hardened boundary derives the exact spent authority, remains unavailable from the recovered child key, and authorizes the exact <code>pq2f_transaction_message</code>. The published prototype roots the statement one hardened step above the address rather than at the wallet seed, and covers key-hash address types only.
+|-
+| Address-signed recovery message committed by watermark in advance
+| Recovery automatic candidate; consensus status requires separate activation
+| The protected address or required script authority signed the destination-bound message before advance registration ends
+|-
+| Transaction commit-and-reveal
+| Not an automatic owner factor. It fails the knowledge-asymmetry requirement below: an attacker who has recovered the classical private key after advance registration ends can commit and reveal exactly as the holder can, so an unrevealed commitment establishes no pre-compromise ownership. It MAY be specified only as an anti-front-running or transaction-scheduling mechanism used alongside a valid owner factor, never as authority on its own
+| An encrypted commitment to the exact spending transaction was confirmed at least <code>D</code> blocks before the plaintext transaction, and the revealed preimage matches. This orders a spend and resists front-running; it proves no ownership, because the same commit-and-reveal steps are available to any party holding the recovered classical key after advance registration ends
+|-
+| Post-quantum key commitment without a source-control proof registered in advance
+| Scored evidence
+| A post-quantum key and claim existed, but source ownership is not established automatically
+|-
+| Institutional or legal watermark
+| Scored evidence
+| Specified records existed and were authenticated; lawful ownership remains for review
+|}
+
+The table is an initial design inventory, not an activation decision.
+
+The named QD3, QD4 and Project Eleven families are not registry entries by name. Each materially different encoding, derivation mode, proof statement, verifier or transaction message requires its own identifier and version. Until those fields and test vectors are fixed, the candidate has no consensus-automatic status.
+
+====Requirements for consensus-automatic status====
+
+A factor MUST NOT receive consensus-automatic status unless all of the following are true:
+
+# every validation input is available from the transaction, spent outputs, active chain state, or the factor carrier;
+# validation requires no external service, legal conclusion, identity provider, mutable website, or discretionary reviewer;
+# the proof binds the exact spent output, executed path, input index and <code>pq2f_transaction_message</code> defined by the conditional-spending proposal;
+# an attacker operating after advance registration ends who knows only the quantum-recovered classical private key cannot produce the factor;
+# the proof statement, verifier, serialization, and cost model are fixed;
+# unknown versions fail closed;
+# independent implementations agree on all positive and negative vectors;
+# worst-case verification and proving benchmarks are published; and
+# activation occurs through Bitcoin's consensus deployment process.
+
+Neither QSAVE governance nor a recovery program can confer consensus-automatic status.
+
+An entry MAY support one source class without supporting another. An unsupported or ambiguous source path returns no valid automatic factor; it does not create an exemption from universal conditional spending. That input must use another activated entry or protective recovery.
+
+In the emergency deployment no entry supports a coin with no seed phrase behind it: pay-to-public-key outputs such as the early outputs commonly associated with Satoshi, multisignature outputs whose signers did not each register a signer record in advance, and arbitrary scripts. Those inputs enter protective recovery and leave it by release on evidence under the protective-recovery proposal.
+
+====Approval and extension====
+
+There are two separate approval processes:
+
+* '''Consensus approval''': a new or changed consensus-automatic entry requires a Bitcoin soft fork or an already activated extension mechanism whose permitted semantics are fixed by consensus.
+* '''Recovery-policy approval''': a recovery program may recognize a watermark as recovery automatic or scored evidence by publishing a new signed recovery policy. This does not change Bitcoin transaction validity.
+
+A registry entry MUST be append-only within a deployment. Revocation of a broken consensus factor requires a consensus response. Recovery programs MAY suspend a recovery evidence class under their published emergency rules, but MUST preserve the audit record and state the effect on existing claims.
+
+====Registry entry: seed-derivation factor====
+
+This entry admits the seed-derivation automatic second factor that the seed-derivation proposal specifies. It deploys with the conditional-spending and protective-recovery proposals in the emergency deployment.
+
+The parameter values are those of the reference implementation: the unified STARK engine and its statement for the three original source families and for the Taproot key path. The figures have not been independently reproduced. A field marked '''TBD''' is unfixed, and the entry MUST NOT be activated while any field remains '''TBD'''.
+
+{| class="wikitable"
+|-
+! Field
+! Value
+|-
+| <code>factor_id</code>
+| '''TBD'''. Waits for the byte encodings of the deployment profile. The reference implementation uses the proof-system identifiers 9, 10, 11 and 12 for the seed lanes of P2WPKH, P2PKH, P2SH-P2WPKH and the Taproot key path. These are reference values
+|-
+| <code>factor_version</code>
+| '''TBD'''. The reference proof format byte is <code>0x09</code>. The byte changes with every change to the proof layout, a parameter or the constraint system, and the final byte waits for the release build
+|-
+| <code>factor_class</code>
+| <code>DIRECT_ROOT</code>
+|-
+| <code>status</code>
+| <code>OPTIONAL</code>
+|-
+| <code>supported_source_classes_hash</code>
+| '''TBD'''. Four single-key classes: P2PKH on the BIP44 path, P2SH-P2WPKH on the BIP49 path and P2WPKH on the BIP84 path, and the P2TR key path on the BIP86 path with no script tree. The P2TR class has a geometry of its own at 2^17 rows and is in the reference implementation
+|-
+| <code>executed_path_rule_hash</code>
+| '''TBD'''. The rule is the single-key spend of the supported script
+|-
+| <code>source_binding_mode</code>
+| <code>HD_WALLET_ROOT</code>
+|-
+| <code>verifier_id</code>
+| '''TBD'''. Waits for the release build. The reference implementation uses one verifier identifier for the four seed shapes and one proof shape identifier for each source family, each built from a tag that includes the proof format byte. These are reference values
+|-
+| <code>verifier_program_hash</code>
+| '''TBD'''. Waits for a reproducible build of the verifier at the pinned commit. The reference implementation uses the hash of a label string for each seed lane, which stands in until a reproducible build exists
+|-
+| <code>proof_statement_hash</code>
+| '''TBD'''. The statement is the three-clause statement of the seed-derivation proposal, with its nine verifier bindings, its canonical-encoding requirements and a witness seed of exactly 64 bytes
+|-
+| <code>public_input_layout_hash</code>
+| '''TBD'''. The reference layout is the QD4 header core (16 bytes), the leaf index (4 bytes), <code>Cx</code> (32 bytes), the spent scriptPubKey, the spent amount, the source family and the PPIH (32 bytes). The header core and the leaf index travel as a 20-byte prefix to the proof. The leaf index in the prefix is a 32-bit little-endian value. The last element of the layout is <code>TaggedHash("QSAVE/v1/seedproof-binding", PPIH)</code>, which takes the place of the PPIH itself. The reference implementation uses the hash of a label string for the layout hash of each seed lane, which stands in until the layout encoding is fixed
+|-
+| <code>transaction_message_id</code>
+| '''TBD'''. Waits for the reconciliation of the PPIH and <code>pq2f_transaction_message</code> vocabularies. The message covers the carrier output and the spend's transaction identifier (conditional-spending, "Transaction binding")
+|-
+| <code>canonical_encoding_id</code>
+| '''TBD'''. The encoding MUST meet the canonical-encoding requirements of the seed-derivation proposal
+|-
+| <code>cutoff_or_successor_rule_hash</code> (the build's field name)
+| A direct root factor needs no advance registration and no successor rule. The encoding of that empty rule is '''TBD'''
+|-
+| <code>cost_table_id</code>
+| '''TBD'''. The reference implementation's rows charge 50,000,000 units of SHA-2 compressions for one proof of the three original classes and 100,000,000 for one P2TR key-path proof, with a per-transaction ceiling of 100,000,000 and a per-block ceiling of 400,000,000, which is 8 proofs of the original classes or 4 P2TR key-path proofs. The P2TR row is ruled (9 December 2026) and stays as ruled; whether the quiet-machine measurement confirms it is an open item (ruling of 10 December 2026). The other rows and the ceiling are not ruled. On a quiet machine on 10 December 2026 a proof built to be slow to refuse, one whose committed polynomials are all zero, was refused in 31.5 to 33.3 ms for a 2^16-row statement and in 17.1 to 18.0 ms for the 2^17-row P2TR statement, with a peak of 23.0 to 23.5 MB resident for the process. A verifier-only peak memory figure is still to be taken; the seed-derivation proposal gives the other figures
+|-
+| <code>test_vector_suite_id</code>
+| '''TBD'''. A shared set of statement vectors exists for P2WPKH, 10 positive and 34 negative. A set of 100 statement vectors exists for the P2TR key path. Proof vectors, and statement vectors for P2PKH and P2SH-P2WPKH, do not exist yet
+|-
+| <code>activation_id</code>
+| '''TBD'''. Waits for the activation deployment and its heights
+|}
+
+The entry pins the following proof system. The seed-derivation proposal lists the same values under "Reference parameters".
+
+{| class="wikitable"
+|-
+! Item
+! Pinned value
+|-
+| Derivation scheme
+| QD4 §10: <code>qd4_root</code> by HKDF-Extract-SHA512 with salt <code>QD4/v1/root</code>, and <code>authority_secret</code> by HKDF-Expand-SHA512 with the label <code>QD4/v1/authority-secret</code> and the leaf context
+|-
+| Commitment function
+| QD4 authority profile <code>0x02</code> (<code>QD4-POK-v2</code>), with one accepted encoding of every input and of <code>Cx</code>
+|-
+| Records accepted
+| Source profile <code>0x01</code>; formats <code>0x41</code>, <code>0x42</code> and <code>0x43</code>; a batch item index below 2^25; the network identifier of the chain
+|-
+| Base field
+| Goldilocks, p = 2^64 - 2^32 + 1
+|-
+| Challenge field
+| Cubic extension Fp[v]/(v^3 - 7), about 2^192 elements, for every verifier challenge
+|-
+| Trace
+| 450 main columns and 26 auxiliary extension columns, 2^16 rows, on an evaluation domain of 2^23 points, for the three original source classes. The P2TR key path has 2^17 rows and six more control columns, and its own preamble tag
+|-
+| Constraint combination
+| 2,515 constraints per row, 2,658 for the P2TR key path, of degree at most 4, weighted by distinct powers of one challenge drawn after the trace and auxiliary commitments
+|-
+| FRI
+| Blowup 128 (rate 1/128), arity 4, five fold layers, 64 remainder coefficients (128 for the P2TR key path), 30 queries. The P2TR key path also uses 30 queries
+|-
+| Commitment hash
+| SHA-256 Merkle trees
+|-
+| Proven security level
+| 101.59 to 102.89 bits depending on the reading of the proximity-gap theorem (BCIKS20); for the P2TR key path 100.12 to 102.45 bits at 30 queries. Grinding is counted as zero; 16 grinding bits remain in the protocol. The FRI capacity conjecture is not used
+|-
+| Remaining assumptions
+| SHA-256 as a random oracle in the Fiat-Shamir transform and the Merkle trees. The lookup, constraint-combination and out-of-domain rounds of the bound rest on a derivation that has not been independently reviewed
+|-
+| Masking randomness
+| Bound by the engine to the proof format, every engine parameter, the public preamble and a digest of the witness
+|-
+| Prover
+| One proof for one set of inputs and entropy. The grinding nonce is the smallest that passes
+|-
+| Hiding
+| Statistical zero knowledge for field elements and hiding of Merkle digests under a random-oracle assumption, by an argument that has not been independently reviewed. The hiding bar, perfect or statistical, is an open decision, and the entry waits for it
+|-
+| Network binding
+| The verifier rejects a record whose QD4 network identifier differs from the chain it validates
+|-
+| Family binding
+| The proof binds the source family. A proof for one class is refused under the statement of another
+|-
+| Claims per proof
+| One input
+|-
+| Transport
+| Witness data, one weight unit per byte, in the paired proof transaction of the conditional-spending proposal
+|-
+| Maximum proof length
+| 317,332 bytes; 317,352 weight units with the 20-byte prefix, under the 400,000 weight-unit standard-transaction limit. Measured proofs are 270,068 to 274,452 bytes. For the P2TR key path 326,548 bytes and 326,568 weight units, with measured proofs of 279,732 to 282,708 bytes. The verifier applies the maximum of the spent script's family before it parses the proof. The reference adapter first applies the largest maximum of any family as a coarser check
+|-
+| Per-proof cost
+| On a quiet 18-core machine on 10 December 2026, since the direct evaluation of the control columns: verify 14.8 to 21.4 ms for P2WPKH, 15.0 to 15.5 ms for P2PKH, 15.6 to 17.4 ms for P2SH-P2WPKH and 18.2 to 22.3 ms for the P2TR key path; prove 31.0 to 37.0 s for the three original families and 65.3 to 75.6 s for the P2TR key path
+|-
+| Peak verifier memory, block-wide cost, malformed-proof benchmarks
+| Verifier-only peak memory is '''TBD''': no tool in the reference implementation verifies a stored proof in a process of its own. In the same measurement a node that verified a block of 8 proofs peaked at 94.7 and 105.6 MB resident in series and at 59.8 and 76.8 MB on eight threads, sampled every 50 ms, and the process that refused the all-zero proof peaked at 23.0 to 23.5 MB. A malformed proof is refused before the costly check
+|-
+| Entropy position for 12-word seeds
+| The entry admits a seed of any BIP39 length, because the proof cannot tell a 12-word seed from a 24-word seed. The factor's strength is the entropy of the seed the wallet holds: 128 bits for a 12-word seed and 256 bits for a 24-word seed. A wallet that creates a new seed under this profile MUST create 24 words. This position is '''proposed'''
+|}
+
+The entry does not yet meet three of the requirements for consensus-automatic status. Requirement 5 waits for the fields above. Requirement 7 waits for a second implementation that verifies proofs of this format; the two implementations that exist run different engines and are compared on statement vectors, with the results the seed-derivation proposal states. Requirement 8 waits for the worst-case figures.
+
+====Registry entry: QD5 Profile S====
+
+This entry admits the registered route of the emergency deployment. Its values are those of the reference implementation, which calls the verifier from block and mempool validation as a lane of the spend rule. The node refuses to load a registry on mainnet and on the public test networks. A value marked '''proposed''' is a default of the reference implementation and has not been ruled.
+
+The reference registry is one artifact with a pinned hash. It carries the network, <code>watermark_cutoff_height</code>, the comparison rule for that height, the successor rule, the rule for two records of one script, and one entry for each authority-profile byte. A node MUST refuse the whole artifact if its hash differs from the pinned hash, if it does not parse exactly, if it does not re-encode to the same bytes, or if it names a value the node does not implement. The byte encoding and its two hash tags are '''proposed''' by the reference implementation and are in no other document.
+
+{| class="wikitable"
+|-
+! Field of the logical form
+! Value
+|-
+| <code>factor_id</code>, <code>factor_version</code>
+| '''TBD'''. The reference entry carries a factor identifier and a version, and both enter the message the signature covers. Their values wait for the byte encodings of the deployment profile. The reference implementation uses the proof-system identifier 8 for the registered route, as a reference value
+|-
+| <code>factor_class</code>
+| <code>SOURCE_MATCHED_WATERMARK</code>
+|-
+| <code>status</code>
+| <code>OPTIONAL</code>
+|-
+| <code>supported_source_classes_hash</code>
+| '''TBD'''. The reference verifier accepts the four single-key classes that QD4 source profile <code>0x01</code> covers: P2PKH, P2SH-P2WPKH, P2WPKH and the P2TR key path. Accepting all four is '''proposed'''; the reference registry has no field that lists classes
+|-
+| <code>executed_path_rule_hash</code>
+| '''TBD'''. The rule is the single-key spend of the supported script
+|-
+| <code>source_binding_mode</code>
+| '''TBD'''. The record is a <code>PRE_CUTOFF</code> source-matched commitment. The value name waits for the encoding of binding modes
+|-
+| <code>verifier_id</code>, <code>verifier_program_hash</code>
+| '''TBD'''. The verifier is SLH-DSA verification under FIPS 205 for SLH-DSA-SHA2-128s, together with the source-proof verifier below. The identifiers wait for a reproducible build
+|-
+| <code>proof_statement_hash</code>
+| '''TBD'''. The statement is the six verification steps below
+|-
+| <code>public_input_layout_hash</code>
+| '''TBD'''. The reference factor layout places the record first, at a fixed offset, so that a node can look the record up before it parses the rest. The layout is '''proposed'''
+|-
+| <code>transaction_message_id</code>
+| '''TBD'''. In the reference implementation the signature covers <code>TH("QD4/v1/authorization", cbor{factor_id, factor_version, qsave_message})</code>, where <code>qsave_message</code> is the base rule's per-input transaction message. That message binds every input's outpoint, amount, script and sequence, the input index, every output with the carrier output, the version, the lock time, the network and activation identifiers, the carrier format and the cost table, which commits to the registry. Under the paired carrier it also binds the spend's transaction identifier (conditional-spending, "Transaction binding"); the reference implementation adds that binding. The message leaves out the witness of the spend and the proof transaction. The identifier waits for the encodings
+|-
+| <code>canonical_encoding_id</code>
+| '''TBD'''
+|-
+| <code>cutoff_or_successor_rule_hash</code>
+| '''TBD'''. The rule is the anchor-index rule under "Anchor index", with its '''proposed''' values
+|-
+| <code>cost_table_id</code>
+| '''TBD'''. The reference entry carries a verification cost that MUST be no less than the worst-case count of SHA-2 compression calls for the pinned parameter set: 3,894 for SLH-DSA-SHA2-128s. The reference implementation charges that value for each claim
+|-
+| <code>test_vector_suite_id</code>
+| '''TBD'''. The reference implementation holds a Profile S vector file and passes the published FIPS 205 validation vectors for the six SHA-2 parameter sets
+|-
+| <code>activation_id</code>
+| '''TBD'''. Waits for the activation deployment and its heights
+|}
+
+The reference entry pins the following for one authority-profile byte.
+
+{| class="wikitable"
+|-
+! Item
+! Pinned value
+|-
+| Authority-profile byte
+| '''TBD'''. The reference implementation uses <code>0x03</code> as a parameter, with the name <code>QD4-SIG-SLHDSA-v1</code>; both are '''proposed'''
+|-
+| Signature scheme
+| SLH-DSA (FIPS 205)
+|-
+| Parameter set
+| SLH-DSA-SHA2-128s. The reference implementation implements the six SHA-2 sets and selects one by a value in the entry. With a shipping profile the reference implementation refuses at startup a registry that holds an entry of another set
+|-
+| Public key and signature lengths
+| A public key of 32 bytes and a signature of 7,856 bytes (FIPS 205 Table 2). A key or signature of another length is refused before any hashing
+|-
+| Verification cost
+| The worst-case SHA-2 compression count of the parameter set: 3,894
+|-
+| Record formats
+| Single records, formats <code>0x41</code> and <code>0x43</code>. Batch records, format <code>0x42</code>, where the entry opts in
+|-
+| Source profile
+| <code>0x01</code>, the full BIP322 source proof of QD4 §13
+|-
+| Message
+| The message layout, the factor identifier and version and a context string, over the transaction message
+|}
+
+'''One profile byte, one parameter set.''' An authority-profile byte MUST pin exactly one SLH-DSA parameter set. QD5 derives the key-generation seed from the authority secret and the profile byte alone. The reference implementation ran the derivation: under one profile byte, SLH-DSA-SHA2-128s and SLH-DSA-SHA2-128f receive the same <code>SK.seed</code>, <code>SK.prf</code> and <code>PK.seed</code>, and the seed bytes of 128s are the first bytes of those of 192s. Two parameter sets under one byte would therefore share secret seed material.
+
+'''Verification.''' For an input that claims this factor a node performs these steps, and a failure at any step means the factor is absent.
+
+# Require the stated public-key and signature lengths to equal the entry's, before the bytes are read.
+# Compute the authority hash from the revealed public key and the profile byte.
+# Rebuild the asset descriptor from the record's locator and the spent script, and the claim context from the record's revision. Compute the leaf and require it to equal the record's commitment root; for a batch record, fold the leaf up the Merkle path first. The node takes nothing about the asset or the claim from the spender. A record whose source profile is not <code>0x01</code> is no single-key factor. A record whose locator revision is not zero is refused. For a checkable record the node recomputes the address tag from the network and the spent script and refuses a record whose tag differs.
+# Verify the BIP322 source proof over the registration message against the exact spent script.
+# Require the record to be in the anchor index, at a height at which advance registration was still open and which is below the height of the spend.
+# Verify the SLH-DSA signature over the authorization message under the revealed key.
+
+'''Source proofs.''' The source proof of step 4 is a full BIP322 signature, verified under a fixed list of script flags that the verifier definition states. A node's relay-policy flags change between releases and MUST NOT be used. The following shape rules are the reference implementation's and are '''proposed'''.
+
+# The <code>to_sign</code> transaction has version 0, lock time 0 and one input with sequence 0.
+# Each source class has one exact satisfaction shape, checked before the script runs. P2PKH: a scriptSig of two direct pushes, a signature and a 33-byte compressed public key, and no witness. P2SH-P2WPKH: a scriptSig of one direct push of the 22-byte P2WPKH program, and a witness of a signature and a 33-byte public key. P2WPKH: an empty scriptSig and the same witness. P2TR: an empty scriptSig and a witness of one BIP340 signature with no annex.
+# An ECDSA signature MUST use <code>SIGHASH_ALL</code>. A BIP340 signature is 64 bytes, or 65 bytes ending <code>0x01</code>; whether one form alone is accepted is open.
+# A proof of any other form is refused, whether or not it satisfies the script. The reference tests refuse 61 proofs that the script interpreter accepts, among them five other signature-hash types for each class.
+# A source proof is at most 512 bytes, and a longer one is refused before it is read.
+
+An earlier build of the verifier ran the interpreter without checking the signature-hash type. BIP322 requires <code>SIGHASH_ALL</code>, and the check was added. The published BIP322 signatures for P2PKH and P2SH-P2WPKH use version 2, so under these rules the accepted proofs for those two classes are ones the reference implementation signed itself.
+
+'''Batch records.''' A batch record commits 64 leaves in index order in a complete tree of six levels (QD4 §14). The reference opening carries the leaf index and exactly six sibling hashes. The side of each sibling is bit <code>k</code> of the leaf index at level <code>k</code> and is stated once; QD4 §15 also carries a direction with each step, and the reference implementation omits it so that the two statements cannot disagree. That layout is '''proposed'''. The item index of a batch record MUST be less than 2^25, so that every address index <code>item_index * 64 + leaf_index</code> is below 2^31; the bound is absent from QD4 §9.
+
+'''Executed path of a P2TR input.''' This paragraph states the ruling of 9 December 2026, which was confirmed on 10 December 2026. The message the signature covers leaves out the witness, so it does not state whether a P2TR input was spent by its key path or by a script leaf. The registered factor authorizes the transaction. A node places no constraint on which Taproot path a registered P2TR input executes, and the key path and every script path stay valid as the first factor, as they were before activation. A rule that a registered P2TR input be a key-path spend was rejected, because it breaks backward compatibility. For an output whose key path is the one way to spend, such as a BIP86 output with no script tree, nothing follows. For an output with script leaves, a spend by a leaf is a normal spend when it carries the registered factor for the exact transaction. The consequence is as follows. A P2TR output is registered by a key-path signature, under shape rule 2 above, and the holder of the internal key could already spend the output alone. Where the internal key is shared among several parties, as an aggregated key is, the registered signing key belongs to one wallet, and that wallet then holds the second factor for all of them. Such an output SHOULD be registered with that understood, or left unregistered and sent through protective recovery. Requirement 3 under "Requirements for consensus-automatic status" is met for a P2TR input by the binding of the exact spent output, the input index and the exact transaction; this entry does not bind the executed path.
+
+'''Sources outside this entry.''' Pay-to-public-key, bare multisignature, P2SH and P2WSH scripts and the P2TR script path have no source proof under source profile <code>0x01</code>, and the reference verifier refuses them. Plain m-of-n P2SH and P2WSH scripts have the factor stated under "Multisignature second factor". The rule stated under "Direct spending for every script" is designed to serve the others and is outside the reference implementation.
+
+Measured on the reference implementation: the factor without its key and signature is 279 bytes with a 68-byte record and a P2WPKH source proof and 291 bytes with an 80-byte record; a batch opening adds 194 bytes. A whole factor at SLH-DSA-SHA2-128s is 8,167 bytes with a 68-byte record and 8,179 bytes with an 80-byte record. Through a node, a registered P2WPKH spend weighed 610 weight units and its proof transaction 9,158; factors for P2PKH and P2SH-P2WPKH coins were 8,165 and 8,191 bytes. Verification takes under one millisecond of processor time for every set on a desktop machine. On a quiet 18-core machine on 10 December 2026, in ten runs of the reference measuring tool, signing at SLH-DSA-SHA2-128s took 68.9 to 76.5 ms, with a median of 69.9 ms, and verification 0.0629 to 0.0675 ms, with a median of 0.0636 ms; each value is one run's median, and the signing figure includes the tool's check of its own signature. The tool was built on 8 December 2026 and was not rebuilt. No phone has been measured.
+
+'''Ruled, not yet implemented: one signature for a signer's inputs.''' One Profile S signature covers all the inputs of one transaction that open to the same Profile S key, multisignature inputs included (ruling of 10 December 2026). The reference verifier takes one factor for one input today. The conditional-spending proposal states the design under "Aggregation scope and the cost of migration". For this entry the design changes the factor layout to a group factor, '''proposed''' as: a version byte of value 2; the public key; the records, each of 68 or 80 bytes, in order of first use; the openings, in order of first use, each a reference to its record, a batch leaf index with six sibling hashes where the record is a batch record, the commitment blind and the source proof; one opening reference for each claim of the group; and one signature. A record or an opening that is unused or repeated, and any byte after the signature, makes the factor invalid. The signed value is <code>TH("QD4/v1/authorization", cbor{0: factor_id, 1: factor_version, 2: proof_public_inputs_hash})</code>, with the entry's factor version raised by one. The verification cost of one opening is [TBD] and waits for a measurement. How the multisignature factor of the next section takes the group form is [TBD]: the design leaves it for a second step, and the ruling places it in the first build.
+
+'''Ruled, not yet implemented: key sharing at registration.''' The tools of the reference project are to register one quantum-safe key for each batch of 64 addresses, and an exchange or a custodian MAY choose one key for a whole account (ruling of 10 December 2026). The test wallet today derives a separate key for each address. Consensus places no requirement here: a leaf commits whatever key the wallet chose. The choice is made at registration and stays for each record once advance registration ends, so it decides how many signatures a later spend of several addresses carries. Addresses under one key are linked when each is spent, because a spend reveals the key.
+
+'''Message signing.''' A way to sign a message with the registered key, in place of classical message signing for proof of reserves, withdrawal checks and logins, is ruled and will be a short proposal of its own (ruling of 10 December 2026).
+
+
+====Multisignature second factor====
+
+This entry is admitted for every plain m-of-n P2SH and P2WSH script, with one record for each signer from that signer's own seed (ruling of 10 December 2026). It answers QD5 open decision 12, the source profile that states what is signed, by which keys and in what order. It is built in the reference implementation. The byte values below are the reference implementation's and stay '''proposed''' until the registry section of this proposal fixes them: the source profile byte <code>0x02</code>; descriptor keys 6, 11 and 12; source-proof type 2; the factor's version byte, family byte and count byte, with the family values <code>0x10</code>, <code>0x11</code> and <code>0x12</code>; and the widths of the position and length fields of each entry.
+
+'''Registration.''' Each signer of an m-of-n multisignature script registers, alone and before advance registration ends, one QD4 record of 68 or 80 bytes (formats <code>0x41</code> and <code>0x43</code>), made with that signer's own seed. The record's source profile byte is <code>0x02</code>. A registry entry MUST list that source profile, or the record is neither indexed nor accepted. The leaf's asset descriptor carries the exact scriptPubKey (descriptor key 6), the signer's position in the policy script (key 11) and the SHA-256 of the exact policy script (key 12). The same keys under another threshold, another order or another script type form another script, and the record does not open for it. Key 12 binds a P2SH script at 256 bits, where its address carries 160.
+
+'''Source proof.''' The source proof, of type 2, is the signer's own ECDSA signature, in strict DER with low S and <code>SIGHASH_ALL</code>, over input 0 of the BIP322 <code>to_sign</code> transaction for the scriptPubKey and the registration message, with the policy script as the script code. It is the partial signature that this signer would contribute to a full BIP322 proof of the script. One signer cannot satisfy an m-of-n script alone, so a full proof is not required.
+
+'''Keys.''' Each signer's Profile S key is derived from that signer's seed under a leaf context that includes the position, and is revealed at the spend. There is no shared set of authority keys.
+
+'''Registration by another party.''' A record opens with a source proof under the classical key at the stated position and with nothing else. A party that held one classical key of the script before advance registration ends can register for that one position, which is the power that key already gave it under the script. Two valid records for one position are each accepted, by the registry's rule for two records.
+
+'''The spend.''' Beside its m ordinary signatures, the spend carries, for each classical key that signed and for no other key, that signer's record, its opening, its source proof, its Profile S public key and its Profile S signature over the transaction message. A node MUST determine which m keys signed from the ordinary signatures, by the walk that <code>OP_CHECKMULTISIG</code> uses; the spender does not state it. Entries are in ascending order of position, and a position MUST NOT appear twice. The factor bytes are: version (1 byte, value 1), family (1 byte), count (1 byte), then for each entry its position (1 byte), a length (4 bytes) and a single-key factor whose source proof is the signer's partial signature.
+
+'''Order of signing.''' The message that each Profile S signature covers commits to the spend's transaction identifier (conditional-spending, "Transaction binding"). For a P2WSH input the ordinary signatures are in the witness and outside that identifier. For a P2SH input they are in the scriptSig, so the ordinary signatures are made first and the Profile S signatures after them. A build of this factor made before the message bound the transaction identifier makes the Profile S signatures first. The reference implementation calls this factor from validation as part of the registered lane: registered P2SH and P2WSH multisignature coins are spent through a node on the <code>regtest-qsave-lanes-v01</code> profile. A unit test shows the order at the verifier: it accepts a P2SH factor made after the scriptSig and refuses one made before it. The factor is reachable under a shipping profile whose registry admits source profile <code>0x02</code>.
+
+'''Cost.''' The cost charged is the sum of the entries' verification costs from the registry. It is known once the framing is read and before any hashing. The checks of up to n ECDSA signatures that identify the signers are not charged separately. A 2-of-3 factor at SLH-DSA-SHA2-128s is 16,149 or 16,150 bytes. Through a node, a 2-of-3 P2WSH spend weighed 754 weight units and its proof transaction 17,209.
+
+'''Script shapes covered.''' Exactly <code>OP_m &lt;key&gt;…&lt;key&gt; OP_n OP_CHECKMULTISIG</code> with 1 ≤ m ≤ n ≤ 16 and each key a valid curve point of 33 bytes (prefix 02 or 03) or 65 bytes (prefix 04), as P2SH (family <code>0x11</code>) or P2WSH (family <code>0x12</code>), each with its one satisfaction shape. The verifier also covers bare multisignature (family <code>0x10</code>), and the spend rule does not carry it: its claim exceeds the base rule's ceiling on script encoding, so a bare multisignature coin follows protective recovery.
+
+'''Not covered.''' The following have no factor under this entry, and their inputs follow protective recovery: P2SH-P2WSH; more than 16 keys; <code>OP_CHECKMULTISIGVERIFY</code>; any script with a time lock, a hash lock, a branch or anything after <code>OP_CHECKMULTISIG</code>, which includes Lightning commitment and HTLC outputs and a Lightning funding output spent by any path other than its plain 2-of-2; Taproot script paths and MuSig; batch records; and superseding records.
+
+'''Change to the base rule.''' The base rule's table of authorization modes gives P2WSH and legacy P2SH inputs the script-policy-root mode alone, in which the commitment must be inside the spent script, and no existing multisignature coin has one. The entry therefore needs one more row: under a registry that admits source profile <code>0x02</code>, a bundle of the registered route may make a wallet-root claim for a P2WSH or legacy P2SH input. That row is a consensus rule of the base and is admitted with the entry.
+
+'''What was run.''' Through a node, under the paired carrier, a registered 2-of-3 P2WSH coin was spent by two signers' factors; the same coin was refused with one Profile S signature, with a Profile S signature from a key that did not sign classically, with a signature over another transaction, with a signer whose record was never mined, and with no factor, which leaves recovery as its one way out. A P2SH coin was built and not run through a node. The decoder has not been fuzzed, and no record or signature comes from another implementation.
+
+The keyholders and veto holders of protective recovery sign under the rule stated in that proposal. They need no registration, because the recovery profile names their keys.
+
+====Direct spending for every script (admitted; not yet in the reference implementation)====
+
+'''Status.''' This rule is admitted (ruling of 10 December 2026) and is proposed work. It is not in the reference implementation. A prototype exists behind a test switch, which a node honours on the test profile <code>regtest-recovery-v01</code> with the paired carrier and refuses on every shipping profile. Two independent reviews of the prototype found that a party named in a shared script could take the coin alone by two routes: through a script record that the party registered alone, and through release from recovery. Neither review built a route for a party the script does not name. Both routes were then closed in the prototype. Three findings on node cost and timelocked releases are open. The rule is NOT enabled on any shipping profile. The prototype is held back from the first public release, and it is added once its faults are fixed and it has passed the audit (ruling of 10 December 2026). A deployment profile MUST NOT enable it before then. The paragraphs below state the rule as designed. Every byte value in them is '''proposed''', and nothing in this section is a registry entry.
+
+'''Purpose.''' The entries above serve single-key outputs and plain multisignature scripts. An owner of any other script reaches the coin via-recovery. This rule gives such an owner a direct spend where the owner registered before advance registration ends. An owner who did not register keeps the route via-recovery, and that claim does not expire.
+
+'''Key record.''' A key record registers one classical public key with its own second key. Its source profile byte is <code>0x03</code>, '''proposed'''. The record is a QD4 record of 68 bytes that commits the classical key, a key-type tag and an SLH-DSA-SHA2-128s public key. Its source proof is one signature under the classical key over the registration message, and it is anchored before advance registration ends. The key-type tags are '''proposed''': <code>0x01</code> for a 33-byte compressed ECDSA key, <code>0x02</code> for a 32-byte x-only BIP340 key and, in the prototype, <code>0x03</code> for a 65-byte uncompressed or hybrid ECDSA key. A key record names no script, so a key inside a P2SH script, a P2WSH script or a Taproot leaf registers as a key and discloses nothing about the script until the spend.
+
+'''The spend under key records.''' Every key under which a signature verified on the path that ran needs its own second signature. For each such key the spend carries a key record registered in advance, its opening, and an SLH-DSA-SHA2-128s signature over the transaction message under the record's second key. A key in a branch that did not run needs nothing. The prototype admits at most 16 keys for one input.
+
+'''The interpreter's verified-keys report.''' The node learns which keys signed from the script interpreter, and the spender does not state it. When asked, the interpreter reports each public key under which a signature verified on the executed path: at <code>OP_CHECKSIG</code> and <code>OP_CHECKSIGVERIFY</code>, at their Tapscript forms and <code>OP_CHECKSIGADD</code>, at a successful <code>OP_CHECKMULTISIG</code>, and at the Taproot key path. An empty signature reports nothing. The evaluation of the scriptSig is outside the report, because the spender writes the scriptSig. A path that uses one of Bitcoin's upgrade hooks (an unknown Tapscript public-key type, an unknown leaf version, <code>OP_SUCCESS</code>, an unknown witness program, or <code>OP_NOP1</code> and <code>OP_NOP4</code> to <code>OP_NOP10</code>) has no direct spend under this rule and follows protective recovery. With the report off, the interpreter's behaviour is unchanged; the upstream script unit suites and the upstream Taproot functional test ran on the prototype's binaries without error.
+
+'''Script record.''' Some vault designs check signatures under keys that are computed at spend time from the transaction's own digest. Such keys do not exist before the spend and cannot be registered. A script record registers a whole locking script, by its SHA-256 hash, with a second key. Its source profile byte is <code>0x04</code>, '''proposed'''. The record MUST be signed by every owner key of the script: every public key the script pushes, and every key that signs on the executed path and appears in the script by value or by hash. A key that signs on the executed path and appears nowhere in the script is a computed key and needs no second signature. The requirement the construction must meet is that no party named in a script can register, alone, a record for a script that needs several parties. The prototype, as first reviewed, failed that requirement for a key committed through more than one hash opcode, which is the first of the two routes above.
+
+'''Either record.''' An input is a normal spend when it satisfies the key-record rule, the script-record rule or an existing entry of this registry. Two valid records for one key or one script are each accepted, as for the other registered entries, so a record planted by another party cannot block an owner.
+
+'''Derived-key templates.''' A key record MAY cover a verified key <code>Q</code> that is derived from the registered key <code>P</code> as <code>Q = P + t·G</code>, under a listed template in which the tweak <code>t</code> is a hash that takes <code>P</code> as input. Three templates are designed and their names are '''proposed''': the BIP341 tweak of an x-only internal key with a Merkle root; a pay-to-contract tweak, HMAC-SHA256 keyed with the 33-byte registered key over a claim script, as federation peg-in addresses use; and the per-commitment tweak of Lightning, SHA-256 of the per-commitment point and the 33-byte registered key. Because the tweak hashes the registered key, mapping one party's registered key onto another party's key needs a hash preimage. The blended revocation key of Lightning is outside the templates. A template for non-hardened BIP32 children is deferred, because revealing a chain code links sibling addresses and exposes the parent key once one child key is known. The design asks for a cryptographer's review of the three templates, which has not been made.
+
+'''Joint records for shared keys.''' SLH-DSA has no threshold or aggregate form. For a shared classical key, such as a MuSig2 or FROST key, the parties register one joint key record. It commits a threshold <code>t</code> and a list of <code>k</code> SLH-DSA-SHA2-128s keys, with 1 ≤ t ≤ k ≤ 16, and its source proof is one signature under the shared key. The spend reveals the list and carries <code>t</code> signatures from distinct keys of it. The joint record is designed and '''not built'''.
+
+'''Paths that check no signature.''' A spend path that uses defined opcodes and checks no signature, such as a pure hash lock, an anchor output after its delay, or a pay-to-anchor output, MAY be spent directly (ruling of 10 December 2026). A recovered classical key gives no advantage on such a path. Legacy P2SH forms stay via-recovery, and so does a no-signature script wrapped in P2SH-P2WSH (ruling of 10 December 2026). One part is '''built''' in the reference implementation: a pay-to-anchor output is spent with no factor (ruling of 10 December 2026; conditional-spending proposal, "Universal input scope"). The node's rule is one comparison of the scriptPubKey and runs no script to look for signature opcodes. The rest, a pure hash lock and an anchor output after its delay among it, is proposed work and is outside the reference implementation. A path that uses an upgrade hook is never treated as a path with no signature.
+
+'''Release from recovery.''' Anyone who can satisfy a coin's script can move it into protective recovery with no second factor. An owner who registered a key record or a script record therefore needs a release by that record. The requirement is that a release from recovery MUST demand what a direct spend of the original coin, along the path that ran at entry, would have demanded: a second signature for every key that signed, or a script record signed by every owner key. The prototype, as first reviewed, did not meet it. Its release check was weaker than its direct-spend check, and one party named in a two-party script released the coin alone, for a Tapscript leaf and for a script that commits to the other party's key by hash. This is the second of the two routes above, and it is the requirement the fix must meet.
+
+'''Parameter set.''' The rule uses one parameter set, SLH-DSA-SHA2-128s (ruling of 10 December 2026). A faster set for Lightning channel keys is decided after Lightning developers respond.
+
+'''What the rule is designed to reach.''' By the design, an owner who registers in advance spends directly from every kind of coin in the coverage table of the conditional-spending proposal except four, which stay via-recovery: a running Lightning channel, the StarkWare QSB lock, which holds no owner key, a P2MR output while BIP 360 is not active, and unknown future output types. That count is the design's. The vault rows rest on stand-in scripts in the prototype's tests; the mined vault scripts have not been run through the rule.
+
+'''Measured on the prototype.''' Its proof transactions are about 8.9 kB for a spend with one verified key and about 17 kB for two, at SLH-DSA-SHA2-128s.
+
+===Recovery-policy interface===
+
+A successful watermark verification returns facts, not percentages:
+
+<source>
+WatermarkAssessment = {
+  scheme_id,
+  scheme_version,
+  anchor_height,
+  cutoff_status,
+  asset_binding_status,
+  source_control_status,
+  destination_binding_status,
+  pq_authorization_status,
+  conflict_status,
+  evidence_class,
+  assessment_hash
+}
+</source>
+
+The QSAVE Protective-Recovery Outputs proposal maps <code>evidence_class</code> and the other verified fields to a provisional release, retained reserve, bond, challenge period, and finality process. This document intentionally does not encode those actuarial terms into a permanent watermark.
+
+Absence of a watermark or registry record does not establish that a public key was never exposed. This registry MUST NOT treat a wallet database, service lookup, public website, or an optional node index as proof of non-exposure.
+
+==Privacy Considerations==
+
+* A confidential watermark SHOULD hide the protected address, classical public key, post-quantum public key, signature, and batch membership until reveal.
+* A checkable per-address tag improves discovery and first-seen ordering but permits address enumeration. The scheme MUST state that trade-off.
+* Funding a watermark from the protected wallet may link addresses. Wallets SHOULD support independent funding or relaying.
+* Batch leaves MUST use unique salts and ordered Merkle proofs. Revealing one leaf MUST NOT reveal the contents of other leaves.
+* Stable wallet identifiers, xpubs, descriptors, or account fingerprints SHOULD NOT appear in public records.
+* A reveal used in private adjudication need not be published in full. Its hash and disposition MAY be published for audit.
+
+==Security Considerations==
+
+* '''Garbage commitments''': record validity is not evidence validity.
+* '''Stolen seeds''': a thief with a seed before advance registration ends may create a strong-looking mark. Conflicts require downgrade or adjudication.
+* '''Signatures made after advance registration ends''': a quantum-recovered key cannot retroactively create authority registered in advance.
+* '''Weak salts''': address enumeration may become possible when salts are predictable or reused.
+* '''Algorithm agility''': an algorithm identifier is safe only when its verifier and parameters are pinned.
+* '''Cross-chain replay''': every message and commitment MUST bind the network and asset type.
+* '''Destination substitution''': an automatic authorization MUST bind the exact destination or transaction.
+* '''Registry capture''': no private organization may alter the consensus registry.
+* '''Recovery-policy drift''': the recovery policy applicable when coins enter recovery MUST be committed at entry so later governance cannot retroactively worsen a claimant's terms.
+* '''False class-wide support''': a verifier built for one HD derivation or script policy cannot safely authorize unrelated source classes.
+* '''Proving on another device''': a seed, a proof witness or a private key that leaves the device that holds it is disclosed to whatever receives it. A wallet MUST make a seed proof on the device that holds the seed, and a device that cannot make one uses the registered signing key (see "Automatic wallet registration").
+* '''A named party in a shared script''': a rule that lets one party of a shared script register or release alone gives that party the whole coin once classical signatures can be forged. The direct-spend rule for every script was found open to this at two points, both since closed in the prototype, and is enabled on no shipping profile (see "Direct spending for every script").
+* '''A wrong key behind a committed-key address''': under the ruled committed-key address, software that makes an address with another party's SLH-DSA key behind the owner's classical key makes a coin that the other party can spend and the owner cannot. The device that guards the keys has to compute and show the whole address itself. Each party to a shared script has to check the entry at its own position before the script is funded. The form is not yet implemented (see "Committed-key addresses").
+* '''One key for many addresses''': under the ruled key sharing at registration, one leaked Profile S key opens every address registered under it, and the addresses are linked as each is spent. A wallet that wants neither registers one key for each address and carries one signature for each input.
+* '''Broken factor continuity''': a classical successor output without a registered direct factor or authenticated successor mark remains within universal two-factor scope when later spent.
+
+==Performance Impact==
+
+Ordinary watermark records are data and add only their transaction weight. Consensus-automatic factors also add proof bytes, parsing, source-binding work and post-quantum verification to each protected input. Batched proofs may reduce repeated data, but their input mapping and worst-case verification cost must remain deterministic.
+
+Every activated entry MUST publish maximum proof size, peak memory, per-proof cost, block-wide cost, malformed-proof benchmarks and batch-failure behavior. A registry entry cannot rely on a verifier downloaded or selected at validation time.
+
+==Backward Compatibility==
+
+Watermark records may use existing <code>OP_RETURN</code> mechanics and require no consensus change. Nodes and wallets that do not understand a watermark continue to treat it as data.
+
+Consensus-automatic use is backward-compatible only through the soft fork that activates the associated factor. Older nodes do not verify the extra condition and may accept transactions or blocks that upgraded nodes reject.
+
+==Test Vectors and Reference Code==
+
+Every watermark scheme MUST publish:
+
+* one confidential single-asset vector;
+* one batched vector with selective reveal;
+* canonical-encoding vectors;
+* wrong-network and wrong-asset vectors;
+* invalid signature or proof vectors;
+* wrong Merkle direction and duplicate-leaf vectors;
+* vectors for records anchored before and after advance registration ends;
+* conflicting watermark vectors; and
+* destination-substitution and replay vectors.
+
+Every consensus-automatic factor MUST additionally publish complete transaction vectors and consensus-cost vectors.
+
+The suite-wide vectors MUST also cover every source class claimed by an entry, mixed-input aggregation, authenticated successor marks, wrong advance-registration provenance, a classical registration attempt after advance registration ends, and the fallback to protective recovery when an input has no supported factor.
+
+The reference implementation of the registration index, the registered route and the multisignature second factor is at https://github.com/QSAVE/bitcoin-qsave, branch <code>qsave</code>, commit <code>4563d3871d116b7ca41f74492918d3260d5cf78c</code>, under <code>src/consensus/qsave/registered/</code>. The QD4 reference implementation and final vectors are '''TBD'''.
+
+==Conclusion==
+
+A watermark is useful only to the extent that its reveal proves something specific. This proposal keeps that distinction explicit. Direct root proofs and fully source-matched watermark proofs may become automatic factors only through a pinned consensus deployment. Other marks may guide recovery without changing Bitcoin validity. No missing or unsupported mark removes an input from the universal rule; it sends the spend to protective recovery.
+
+==Glossary==
+
+'''Automatic factor'''
+
+A consensus-activated proof that binds protected authority to the exact source input and exact <code>pq2f_transaction_message</code> without an external judgment.
+
+'''Authenticated successor mark'''
+
+A commitment created after advance registration ends by a transaction already authorized through an activated automatic factor or post-quantum-native path.
+
+'''Advance registration end height'''
+
+The last block at which a new registration is accepted: the last height or chain event at which an activated scheme may accept newly anchored pre-quantum evidence. A registration made before advance registration ends stays valid at every later height. The conditional-spending enforcement height is a separate, higher height.
+
+'''Recovery automatic'''
+
+Machine-verifiable within the recovery system, but not a condition that Bitcoin nodes use to permit an owner-directed spend.
+
+'''Scored evidence'''
+
+Evidence whose significance requires assessment, challenge, or adjudication rather than a deterministic Bitcoin consensus rule.
+
+'''Actuarial recovery profile'''
+
+A risk-calibrated schedule mapping verified evidence to provisional release, reserve, bond, and time. It is defined by the protective-recovery system, not by the watermark itself.
+
+'''Externally authenticated evidence'''
+
+Cryptographically protected or otherwise authenticated evidence outside Bitcoin's directly validated transaction history. Bitcoin consensus cannot rely on it unless a separate consensus rule makes every required input and verification step deterministic and available to every validating node.
+
+==Changelog==
+
+* '''0.3.20''' (2026-12-11): Public form. References that a reader outside the project cannot open are removed: the reference implementation is named one way, with its repository, branch and commit stated once, and statements about it are in the present tense. Limits that were stated as one author's own work now read as not independently reviewed. No rule, number, byte value or reason string changes.
+* '''0.3.19''' (2026-12-11): Under "Direct spending for every script", a key record is 68 bytes, where the text said 68 or 80; the section stays proposed work outside the reference implementation, and no byte format is added. No rule of this draft changes.
+* '''0.3.18''' (2026-12-10): '''Ruled, not yet implemented''', each marked so and none stated as current behaviour. Committed-key addresses for new coins, under "End of advance registration and authenticated continuity": the commitment, the three templates, the opening carried at the spend, any SLH-DSA key, and what the form does not reach; the form yields to a native quantum-safe address type, as the conditional-spending proposal states under "Relationship to BIP 360". One signature for a signer's inputs, with the proposed group factor layout. Key sharing at registration: one key for each batch of 64 addresses in the project's tools, and one key for an account as a custodian's choice. One sentence points to message signing, which will be a proposal of its own. A no-signature script wrapped in P2SH-P2WSH stays via-recovery. The pay-to-anchor part of the rule on paths that check no signature is built in the reference implementation. '''Figures.''' The seed-derivation entry's cost and memory cells and the Profile S signing and verification figures are replaced by those of the quiet-machine measurement of 10 December 2026. The P2TR cost row stays as ruled on 9 December 2026. Two security considerations are added and one is brought up to date.
+
+* '''0.3.17''' (2026-12-10): '''Rulings of 10 December 2026.''' A new section, "Direct spending for every script (admitted; not yet in the reference implementation)", states the admitted rule as designed: the key record, the script record, the interpreter's verified-keys report, the derived-key templates, joint records for shared keys, the rule for paths that check no signature, and the requirement on release from recovery. It states the rule's status first: a prototype behind a test switch, found by two independent reviews to let a party named in a shared script take the coin through a script record and through release from recovery, and enabled on no shipping profile until those are fixed and reviewed again. The byte values are proposed. The joint record and the rule for paths that check no signature are marked not built, and the P2SH-P2WSH case is marked undecided. The parameter set is SLH-DSA-SHA2-128s alone, with a faster set decided after Lightning developers respond. A wallet requirement is added: a wallet MUST NOT send the seed, the proof witness, a private key or any value from which they can be computed to another device or service to have a proof made. '''Figures.''' SLH-DSA-SHA2-128s signing at about 106 ms of processor time and verification at about 0.09 ms, measured on a loaded machine; the refusal cost of a proof built to be slow to refuse, and the P2TR key-path verify time, since the verifier evaluates the control columns directly. Two security considerations are added. No registry entry changes.
+
+* '''0.3.16''' (2026-12-10): '''Term (ruling of 10 December 2026).''' The word for the end of registration is retired in the text a person reads, because it suggests a deadline for coins and no coin is lost at that height. The text now reads "advance registration ends", "registered in advance" and "the advance registration end height". The Terminology and Glossary entries are renamed, and two headings are renamed: "Classical signatures made in advance" and "End of advance registration and authenticated continuity". One sentence is added to the Terminology entry: nothing is lost when advance registration ends. The reference implementation's identifiers are unchanged and are marked as the reference implementation's names where they first appear in a sentence or a table: <code>PRE_CUTOFF</code>, <code>watermark_cutoff_height</code> and <code>cutoff_or_successor_rule_hash</code>. <code>cutoff_status</code> appears in a field list alone and is unchanged. No rule of this draft changes, and earlier changelog entries are left as written.
+
+* '''0.3.15''' (2026-12-10): '''Rulings.''' The multisignature second factor is admitted for every plain m-of-n P2SH and P2WSH script, with one record for each signer from that signer's own seed; the heading and the entry lose "proposed", and the added row of the base rule is admitted with the entry. The byte values of the entry stay proposed, and the entry lists them. Executed path of a registered P2TR input: the ruling is confirmed, and the sentence that its wording awaited confirmation is removed; the statement on a shared internal key stays. '''Text brought to the reference implementation.''' The table of address tags is removed from the anchor index. '''Consistency.''' The cutoff options read <code>optional_height</code> where they read "the activation height", with the rule that the cutoff is lower than <code>enforcement_height</code>, as the conditional-spending proposal states.
+
+* '''0.3.14''' (2026-12-09): The normative text is brought to the reference implementation where the reference implementation's behaviour is the rule, and to the rulings of the evening of 9 December 2026. Registered commitment: the rule that a seed-derivation proof name the <code>Cx</code> of a registered record is withdrawn, so no text for it is added and the anchor index states that the seed proof stands with no registration. '''Text brought to the reference implementation.''' The emergency deployment has no authenticated-continuity mode. The status byte of a registry entry. The binding element and the leaf-index encoding of the seed-proof layout. Where the maximum proof length is applied. The position on 12-word seeds, stated as proposed. Three refusals of step 3 of Profile S verification. A source proof is at most 512 bytes. Reference values beside the cells that stay TBD. The suite is described as four drafts in the emergency deployment and a fifth outside it.
+
+* '''0.3.13''' (2026-12-09): Statements about the reference implementation brought up to date. '''Registration index''': the reference implementation writes no entry under an address tag and recomputes the tag where a record is used. No rule of this proposal changes.
+
+* '''0.3.12''' (2026-12-09): Brought up to the reference implementation. '''Profile S entry''': the transaction message binds the spend's transaction identifier under the paired carrier, as built; the earlier statement that the binding was not yet built is removed. '''Parameter set''': the reference implementation's shipping profiles refuse a registry with an entry of a set other than SLH-DSA-SHA2-128s. '''Multisignature second factor''': the order of signing for a P2SH input as shown at the verifier by a unit test of the reference implementation. No rule of this proposal changes.
+
+* '''0.3.11''' (2026-12-09): Revised to the rulings of 9 December 2026. '''Parameter set''': QD5 Profile S uses SLH-DSA-SHA2-128s, and the entry's lengths and cost are those of that set; one profile byte still pins exactly one parameter set. '''Multisignature second factor''': added as a proposed entry, as built: one record for each signer, the policy and the position bound in the asset descriptor, the source proof, which signers a node counts, the order of entries and of signing, the cost, the shapes covered and not covered, and the row it adds to the base rule. '''Seed-derivation entry''': the Taproot key path added as a fourth class under review; transport is the paired proof transaction; the reference cost rows and block ceiling stated as not ruled. '''Profile S entry''': the transaction message as the reference implementation signs it, with the binding of the transaction identifier required; the executed path of a P2TR input recorded as open.
+
+* '''0.3.10''' (2026-12-08): Brought up to the builds as they stand on 8 December 2026. Updated the seed-derivation registry entry: proof format byte <code>0x09</code>, 2,515 constraints per row, three source classes, the recomputed proven level and the measured sizes. Added the registry entry for QD5 Profile S in the form the reference implementation pins: one parameter set for each profile byte, with the reason; the six verification steps; the source classes its BIP322 source proofs cover, the exact-shape rules and the <code>SIGHASH_ALL</code> requirement; batch records with the item-index bound. Added the anchor index as built: its key and value, its place in the chainstate, pruned nodes, snapshots refused, and the rebuild.
+
+* '''0.3.9''' (2026-12-07): Revised to the rulings of 29 November and 5 and 6 December 2026. Added the registry entry that admits the seed-derivation factor for the emergency deployment, with the reference implementation's parameters at a named commit and every unfixed field marked TBD with what it waits for. Corrected the registered route: QD5 Profile S is a seed-derived signature authority on SLH-DSA (FIPS 205), registered as a 68-byte QD4-format record, with the parameter set TBD; the row that named ML-DSA-87 now describes Profile I alone and places it outside the emergency deployment. Stated that the node finds a pre-cutoff record through its own registration index, that <code>watermark_cutoff_height</code> is an open deployment value with three options, and that coins with no seed phrase have no entry in the emergency deployment and leave protective recovery by release on evidence.
+
+* '''0.3.8''' (2026-09-22): Added QD5 as an optional ML-DSA-87
+  source-matched candidate and defined optional versus mandatory factor status.
+  A later consensus deployment must mark a factor mandatory explicitly; QD5 is
+  not required for all coins by this draft.
+
+* '''0.3.7''' (2026-08-13): Header version corrected to match the changelog, which had recorded 0.3.6 against a header still reading 0.3.5. Removed <code>COMMIT_REVEAL</code> from the registry <code>factor_class</code> enum: 0.3.6 ruled commit-and-reveal out as an automatic owner factor because an attacker holding the recovered classical key can commit and reveal too, and a normative enum admitting a class the same document rules out is a defect. Removed the <code>Created</code> header per BIP 3, which renames that field to <code>Assigned</code>.
+* '''0.3.6''' (2026-08-09): Corrected the QD4 record size: 68 bytes in the standard format, 80 bytes in the checkable (0x43) format. Removed transaction commit-and-reveal as an automatic owner factor — it fails knowledge-asymmetry because an attacker holding the recovered classical key can commit and reveal too — and reframed it as an anti-front-running or scheduling mechanism used alongside a valid owner factor, never as authority on its own.
+* '''0.3.5''' (2026-08-09): Removed the history-verified migration reference, tracking conditional-spending 0.4.0: the universal rule admits no exception class.
+* '''0.3.4''' (2026-08-09): Header normalization for list submission: title shortened to "Quantum Watermarks and Automatic-Factor Registry" (the previous title exceeded the 50-character limit), Created field added. Abstract count corrected to the five-part suite and the seed-derivation companion named.
+* '''0.3.3''' (2026-08-08): Review correction: the coverage-tracks-upgrades statement now carries its cutoff limitation — automatic registration confers automatic standing only for upgrades before the cutoff, or afterward through an authenticated-successor transaction.
+* '''0.3.2''' (2026-08-08): Added the automatic-wallet-registration section. Registration is recommended as a property of wallet software rather than a user action — wallets supporting a seed-derived scheme SHOULD create marks automatically for supported HD profiles, so coverage tracks wallet upgrades rather than holder awareness. Recorded the fee-independence rule: a mark's validity MUST NOT be conditioned on payment of any service or protocol fee, and a verifier MUST treat paid and unpaid marks identically. Required wallet disclosure of fee source, batching and frequency, with an off switch; and stated that automatic registration narrows, but does not replace, the recovery path for wallets never opened again.
+* '''0.3.1''' (2026-08-05): Corrected the Project Eleven entries against their published material. Yellowpages is a trusted-execution-environment registry, not a zero-knowledge proof, and is therefore not a consensus-automatic candidate; the separate Binius64 BIP32 derivation proof is, and now records its published scope limits (rooted above a hardened boundary rather than at the seed; key-hash address types only).
+* '''0.3.0''' (2026-08-04): Adopted QD4 as the successor watermark candidate after QD3 review found six defects (non-seed-derived key, separately random salt, optional source binding, checksum misdescription, no transaction authorization, manifest-dependent batches). QD3 entries downgraded to evidence under their exact versions; salt rule amended to permit domain-separated pseudorandom blinding from a protected root so seed-only restoration is possible.
+* '''0.2.2''' (2026-08-02): Corrected the layer to Applications, made the consensus-pinning boundary explicit, replaced undefined event language with the cutoff term, named the QD3 reference specification, and aligned recovery-policy commitment with the recovery BIP.
+* '''0.2.1''' (2026-08-02): Stated the suite as a separate track from BIP 361 and Hourglass: factors are not a sunset escape hatch; no residual burn.
+* '''0.2.0''' (2026-08-02): Synchronized the registry with universal conditional spending. Distinguished direct root factors from source-matched watermarks, added QD3 and Project Eleven candidate families, defined authenticated successor marks and source-class coverage, and added performance and suite-wide test requirements.
+* '''0.1.0''' (2026-08-02): Initial four-BIP-suite draft. QD3 byte encoding left open pending reconciliation with the then-available QD3 source.
+
+==Acknowledgements==
+
+This proposal builds on commit-reveal and seed-knowledge methods discussed as prior art in BIP 361, and on the QD3 and QD4 confidential watermark work. The QSAVE suite is a different track: it uses those methods as universal automatic factors or recovery evidence, not as a time-boxed escape from a Phase B sunset, and it rejects residual burn and Hourglass. It preserves BIP 360's distinction between long-exposure protection and the separate post-quantum authorization needed for short-exposure protection.
