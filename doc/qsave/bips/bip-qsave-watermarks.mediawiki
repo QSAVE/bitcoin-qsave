@@ -7,7 +7,7 @@
   Type: Specification
   Assigned: ?
   License: BSD-3-Clause
-  Version: 0.3.20
+  Version: 0.3.21
 </pre>
 
 ==Introduction==
@@ -497,7 +497,7 @@ The entry pins the following proof system. The seed-derivation proposal lists th
 | SHA-256 Merkle trees
 |-
 | Proven security level
-| 101.59 to 102.89 bits depending on the reading of the proximity-gap theorem (BCIKS20); for the P2TR key path 100.12 to 102.45 bits at 30 queries. Grinding is counted as zero; 16 grinding bits remain in the protocol. The FRI capacity conjecture is not used
+| Against a classical forger, 101.59 to 102.89 bits depending on the reading of the proximity-gap theorem (BCIKS20); for the P2TR key path 100.12 to 102.45 bits at 30 queries. The figures for a quantum forger are in the seed-derivation proposal. Grinding is counted as zero; 16 grinding bits remain in the protocol. The FRI capacity conjecture is not used
 |-
 | Remaining assumptions
 | SHA-256 as a random oracle in the Fiat-Shamir transform and the Merkle trees. The lookup, constraint-combination and out-of-domain rounds of the bound rest on a derivation that has not been independently reviewed
@@ -840,6 +840,7 @@ Cryptographically protected or otherwise authenticated evidence outside Bitcoin'
 
 ==Changelog==
 
+* '''0.3.21''' (2026-12-12): The security level of the seed proof names its adversary, a classical forger, and points to the seed-derivation proposal for the quantum figures (ruling of 12 December 2026). No rule changes.
 * '''0.3.20''' (2026-12-11): Public form. References that a reader outside the project cannot open are removed: the reference implementation is named one way, with its repository, branch and commit stated once, and statements about it are in the present tense. Limits that were stated as one author's own work now read as not independently reviewed. No rule, number, byte value or reason string changes.
 * '''0.3.19''' (2026-12-11): Under "Direct spending for every script", a key record is 68 bytes, where the text said 68 or 80; the section stays proposed work outside the reference implementation, and no byte format is added. No rule of this draft changes.
 * '''0.3.18''' (2026-12-10): '''Ruled, not yet implemented''', each marked so and none stated as current behaviour. Committed-key addresses for new coins, under "End of advance registration and authenticated continuity": the commitment, the three templates, the opening carried at the spend, any SLH-DSA key, and what the form does not reach; the form yields to a native quantum-safe address type, as the conditional-spending proposal states under "Relationship to BIP 360". One signature for a signer's inputs, with the proposed group factor layout. Key sharing at registration: one key for each batch of 64 addresses in the project's tools, and one key for an account as a custodian's choice. One sentence points to message signing, which will be a proposal of its own. A no-signature script wrapped in P2SH-P2WSH stays via-recovery. The pay-to-anchor part of the rule on paths that check no signature is built in the reference implementation. '''Figures.''' The seed-derivation entry's cost and memory cells and the Profile S signing and verification figures are replaced by those of the quiet-machine measurement of 10 December 2026. The P2TR cost row stays as ruled on 9 December 2026. Two security considerations are added and one is brought up to date.

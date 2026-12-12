@@ -7,7 +7,7 @@
   Type: Specification
   Assigned: ?
   License: BSD-3-Clause
-  Version: 0.1.16
+  Version: 0.1.17
 </pre>
 
 ==Introduction==
@@ -45,6 +45,7 @@ A normative '''statement''' (the relation the proof must establish), the '''publ
 ===Non-goals===
 
 * It does not fix the proof system inside the statement. It states requirements a candidate must meet. The reference proof system is the unified STARK engine described under "Reference parameters", and the registry entry pins it.
+* It covers wallets whose BIP32 seed is the 64-byte BIP39 seed, on the paths of BIP44, BIP49, BIP84 and BIP86 with an account number below 65,536. A wallet whose BIP32 seed has another length, such as the 32-byte seed of Bitcoin Core's descriptor wallet, and a key on another path have no seed proof. Their owners register in advance, before advance registration ends, or recover the coin through protective recovery.
 * It does not cover imported keys, arbitrary descriptors, multisignature policies, or script-path Taproot. Those need separately specified derivation and script relations. A coin with no seed phrase behind it has no automatic factor in the emergency deployment: pay-to-public-key outputs such as the early outputs commonly associated with Satoshi, multisignature outputs and arbitrary scripts. Such a coin enters protective recovery and leaves it by release on evidence.
 * It does not make any website, service, or registry a consensus authority. The proof is produced by the holder's wallet and verified by the node.
 * It does not define the witness carrier. The proof is carried as witness data in the paired proof transaction that the conditional-spending proposal defines (Transaction transport).
@@ -233,6 +234,13 @@ The values in this section are those of the reference implementation: the unifie
 
 The security level is derived by a script from BCIKS20 (Theorems 1.2, 1.6, 6.2 and 7.2) and from the theorem statements of Block et al., "Fiat-Shamir Security of FRI and Related SNARKs". The batching, folding and query rounds decide the level and rest on those statements. The lookup, constraint-combination and out-of-domain rounds rest on a derivation made for this proof system, each with about 60 bits of margin. That derivation has not been independently reviewed. The level also assumes that SHA-256 behaves as a random oracle in the Fiat-Shamir transform and in the Merkle trees.
 
+The figures above count a classical forger. Each figure in this document names its adversary:
+
+* '''Classical forger.''' About 100 bits, proven, as stated in the table: 101.59 bits on the conservative reading for the three original families and 100.12 for the Taproot key path.
+* '''Quantum forger against the proof.''' A forger with a quantum computer can run Grover's search over its own messages in the Fiat-Shamir transcript. Against a proven classical level of about 101 bits the generic bound gives success after about 2^50 to 2^51 coherent evaluations. One evaluation recomputes, as a reversible quantum circuit, every hash between the message the forger varies and the challenge it aims at. Varying the last message and recomputing the query positions costs a few SHA-256 compressions for each evaluation; varying an earlier message also recomputes the Merkle commitments that follow it, which costs millions. This is the generic figure. A measurement of a larger query count, toward about 200 bits against a classical forger, is to follow.
+* '''Quantum forger against the address.''' For the P2PKH, P2SH-P2WPKH and P2WPKH families the statement ends at the 160-bit hash of the public key in the spent script. A forger who finds a seed whose derived key has the same hash passes. Each try is a full derivation from a seed, and Grover's search needs about 2^80 tries for one target, fewer when many addresses are attacked at once. The Taproot key-path family ends at a 256-bit key.
+* '''Collisions in the commitments.''' The Merkle trees use SHA-256, which gives about 128 bits against a classical collision search.
+
 The reference prover takes 32 bytes of entropy for its masks. Two runs with the same witness, public inputs and entropy give the same proof byte for byte. An earlier build did not: a parallel search took whichever grinding nonce a thread found first, so two runs could publish two proofs that shared their masks and opened them at different positions. The hiding argument counts 66 equations against 72 mask values for each column and does not cover a second opening of the same masks.
 
 At four handoffs the relation leaves a second witness for the same statement: cells that no later constraint reads. The public outputs are the same for both witnesses.
@@ -361,6 +369,8 @@ This factor is additive. Nodes that do not implement it treat a carried proof as
 The reference implementation is at https://github.com/QSAVE/bitcoin-qsave, branch <code>qsave</code>, commit <code>4563d3871d116b7ca41f74492918d3260d5cf78c</code>. It holds the unified STARK engine and its statement for the four source families, the Taproot key path among them, under <code>src/consensus/qsave/seedproof/</code> and <code>src/consensus/qsave/stark/</code>, and it calls the verifier from block and mempool validation. The verifier evaluates the public control columns directly at the out-of-domain point, and the prover samples its masks by rejection. The earlier reference guest, host harness and pure statement core are maintained with the QSAVE specifications. This BIP is normative for the relation and for the requirements a proof system must meet; the reference parameters are the values the registry entry pins once they are final.
 
 ==Changelog==
+
+* '''0.1.17''' (2026-12-12): Each security figure names its adversary: about 100 bits proven against a classical forger; the generic figure for a quantum forger against the proof, with the cost of one evaluation; about 80 bits for a quantum search against a 160-bit address hash (ruling of 12 December 2026). The wallets the proof covers are stated exactly, with the route for a wallet it does not cover (ruling of 12 December 2026). No rule, number, byte value or reason string changes.
 
 * '''0.1.16''' (2026-12-11): Public form. References that a reader outside the project cannot open are removed: the reference implementation is named one way, with its repository, branch and commit stated once, and statements about it are in the present tense. Limits that were stated as one author's own work now read as not independently reviewed. No rule, number, byte value or reason string changes.
 * '''0.1.15''' (2026-12-11): Release from protective recovery by this proof is stated as admitted (ruling of 10 December 2026), where the text said proposed. No rule of this draft changes.

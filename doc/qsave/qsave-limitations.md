@@ -18,7 +18,7 @@ type with the factors built for it.
 |---|---|---|---|
 | 1 | The optional window is a rehearsal | Every coin until the mandatory height | A spend with one factor is valid until then |
 | 2 | Some script types have no factor yet | Pay-to-public-key, Taproot outputs with a script tree, bare scripts, unknown witness versions, scripts other than plain multisignature | Their first spend after the mandatory height goes to recovery |
-| 3 | A key with no seed and no registration | Imported keys | The coin leaves recovery through the pool's release on evidence |
+| 3 | A key the seed proof does not cover, with no registration | Imported keys; wallets with a 16- or 32-byte BIP32 seed, such as Bitcoin Core's; keys on other paths | The coin leaves recovery through the pool's release on evidence |
 | 4 | A recovery output on a chain that ignores the rule | Coins in recovery, on a node or chain that has not adopted QSAVE | Anyone can spend it there |
 | 5 | Transactions signed in advance | Lightning commitments, any pre-signed spend | Valid after switch-on only with the factor, or if it pays recovery |
 | 6 | The pool pays one destination a release | Two claimants to one recovery output | They agree a destination, or the coin waits |
@@ -57,13 +57,21 @@ proof goes: the proof covers a BIP 86 output with no tree.
 document, which said bare multisignature stayed spendable with one factor for
 ever.
 
-## 3. A key with no seed and no registration
+## 3. A key the seed proof does not cover, with no registration
 
-The seed proof shows that a key derives from a seed. A key that was imported
-has nothing to prove from. Its owner registers the address before advance registration ends,
-if its script type has the registered factor (limit 2). After that the coin's route out of recovery is the
-pool: a keyholder group signs a claim certificate on evidence, a delay runs,
-and a veto holder can stop it. (`src/consensus/qsave/recovery/release.cpp`.)
+The seed proof shows that a key derives from a seed. It covers wallets whose
+BIP32 seed is the 64-byte BIP39 seed, on the paths of BIP44, BIP49, BIP84 and
+BIP86, with an account number below 65,536. Three groups fall outside it: a
+key that was imported, a wallet whose BIP32 seed has another length, and a key
+on another path. Bitcoin Core's descriptor wallet is in the second group,
+because it seeds BIP32 with 32 bytes.
+
+An owner in any of these groups registers the address before advance
+registration ends, if its script type has the registered factor (limit 2).
+After that the coin's route out of recovery is the pool: a keyholder group
+signs a claim certificate on evidence, a delay runs, and a veto holder can
+stop it. (`src/consensus/qsave/recovery/release.cpp`,
+`src/consensus/qsave/seedproof/qd4_reconstruct.cpp`.)
 
 ## 4. A recovery output where the rule is ignored
 
@@ -97,14 +105,23 @@ they both accept. Until they have one the coin stays in recovery.
 
 ## 7. Seed proofs are heavy
 
-A seed proof took 36 seconds and about 4 GB to make on an 18-core machine,
-and about two seconds to verify. The profile caps a block at eight. The
-verifier makes its cheap checks first, so a malformed proof is refused before
-the expensive step. A Taproot proof is charged twice the cost of the others,
-so a block takes four. A measurement on a quiet machine is to confirm that
-figure.
+A seed proof took 31 to 37 seconds to make on a quiet 18-core machine (about
+69 seconds for the Taproot key path), in a
+test process that peaked at about 4.2 GB, and 15 to 22 milliseconds to verify.
+The profile caps a block at eight. The verifier makes its cheap checks first,
+so a malformed proof is refused before the expensive step. A Taproot proof is
+charged twice the cost of the others, so a block takes four. A measurement on
+a quiet machine is to confirm that figure.
 (`src/consensus/qsave/seedproof/unified_stark_engine.cpp`,
 `src/consensus/qsave/profile.h`, `SEED_LANE_PROOF_COST_P2TR`.)
+
+The proof's security level is about 100 bits, proven, against a classical
+forger. A forger with a quantum computer searching the proof's Fiat-Shamir
+transcript has the generic figure of about 2^50 to 2^51 coherent evaluations,
+and a quantum search for a seed whose key matches a 160-bit address hash needs
+about 2^80 full derivations for one target. The seed-derivation draft explains
+the cost of each. A measurement of more queries, toward about 200 bits against
+a classical forger, is to follow.
 
 ## 8. Values still to be fixed
 
