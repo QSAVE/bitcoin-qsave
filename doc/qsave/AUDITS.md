@@ -11,7 +11,7 @@ security firm; that audit is still to come.
 | 1 | 9 December 2026 | Four AI models, under one brief | `38bb67b4fd` on the development branch, before this release copy | 56 after merging: Critical 3, High 18, Medium 29, Low 6. 21 were fixed before the release copy was made; the rest were found not to be node defects, were closed in the drafts, or are carried into `KNOWN_ISSUES.md` |
 | 2 | 10 and 11 December 2026 | Two AI models, with an independent check of each finding | The release commit | 22: Critical 2, High 3, Medium 8, Low 9. Those that are open are in `KNOWN_ISSUES.md` |
 | 3 | 11 and 12 December 2026 | Two AI models, on cryptography and gaps | `d1f3c4e02a` | No way found to forge an SLH-DSA signature or a seed proof, to learn a seed from a proof, or to replay a signed message in another role. 16 findings, Medium 4, Low 11, Note 1, mostly about what the drafts state; the drafts were corrected for the bytes each key signs, the adversary of each security figure and the wallets the seed proof covers |
-| Outside review | 11 and 12 December 2026 | Will Reid, by his account with three independent scanners and a referee | `d1f3c4e02a` | 114 items, each checked against the code before publication. See below |
+| Outside review | 11 and 12 December 2026 | Will Reid, by his account with three independent scanners and a referee | `d1f3c4e02a` | 128 items, each checked against the code before publication. See below |
 
 The AI rounds were run by the project. Their reviewers read the code and ran
 tests against it; every serious finding was re-run by a separate checker.
@@ -20,18 +20,21 @@ tests against it; every serious finding was re-run by a separate checker.
 
 Each item was checked against the code at this commit, by reading it and, where
 it could be shown, by a test on a regression-test node. The verdicts:
-confirmed 47, confirmed with a different reach or mechanism 43, already known 21, refuted 2, not confirmed 1.
+confirmed with a different reach or mechanism 52, confirmed 48, already known 24, refuted 3, not confirmed 1.
 Of the items confirmed, by the severity assigned on checking:
-High 2, Medium 9, Low 55, Note 24.
-No newly confirmed item lets anyone take a coin. The two confirmed High items
-are a relay block that needs a second key of the same script, and a registered
-bundle that may mix registry entries, which the drafts forbid; both are in
-`KNOWN_ISSUES.md`. Severities
-here may differ from the reviewer's own.
+High 3, Medium 9, Low 57, Note 31.
+No newly confirmed item lets anyone take a coin. The three confirmed High items
+are a relay block that needs a second key of the same script; a registered
+bundle that may mix registry entries, which the drafts forbid; and a Taproot
+owner release by seed proof that can carry no fee-only input, which the drafts
+allow. All three are in `KNOWN_ISSUES.md`. The review's checkpoint on the seed
+proof and its cryptography found no forgery and no missing constraint, in
+agreement with round 3. Severities here may differ from the reviewer's own.
 
 Part is the section of the review: Headline for its summary findings, 1 for
 RPCs, PSBT, start-up and wallets, 2 for tools, vectors, build and CI, 3 for
-consensus framing and costs, 4 for recovery, the pool and the registry.
+consensus framing and costs, 4 for recovery, the pool and the registry, 5 for
+the seed proof, the STARK engine, SLH-DSA and HKDF.
 
 | Part | Item | Finding | Verdict | Severity | Status |
 |---|---|---|---|---|---|
@@ -149,3 +152,17 @@ consensus framing and costs, 4 for recovery, the pool and the registry.
 | 4 | CP4-M6 | Profile and decoder validation gaps | Confirmed | Low | Confirmed; open |
 | 4 | CP4-M7 | Pool fuzz harness asserts the wrong predicate; stale PSBT error variable | Confirmed | Note | Confirmed; open |
 | 4 | CP4-M8 | 65-byte keys admitted in P2WSH multisignature | Confirmed, with a different reach or mechanism | Note | Confirmed; open |
+| 5 | CP5-1 | A Taproot owner release by seed proof costs the whole per-transaction ceiling: no fee-only | Confirmed | High | Listed in KNOWN_ISSUES.md |
+| 5 | CP5-2 | Output buffers written before aliased inputs are read (SLH-DSA key generation and signing, | Confirmed, with a different reach or mechanism | Low | Confirmed; open |
+| 5 | CP5-3 | The seed-proof release verifier does not check the source's base type or executed path | Confirmed, with a different reach or mechanism | Note | Confirmed; open |
+| 5 | CP5-BIP1 | The seed-release binding is hashed twice; the drafts state it once | Refuted | — | Not upheld |
+| 5 | CP5-BIP2 | The wire format, transcript header, preamble and Poseidon instance are not fully stated in | Confirmed, with a different reach or mechanism | Low | Confirmed; open |
+| 5 | CP5-BIP3 | The seed-proof verifier accepts a QD4 header whose locator revision is not zero | Confirmed, with a different reach or mechanism | Note | Confirmed; open |
+| 5 | CP5-BIP4 | Taproot soundness figures disagree (102.45 / 101.85) and the deriving script is absent | Already known | Low | Already listed |
+| 5 | CP5-BIP5 | 64-byte seed scope, 33-byte SEC1 wording, `spent_amount` | Already known | Note | Already listed |
+| 5 | CP5-M1 | Secret witness tables, stack limbs and HMAC pads are freed without a wipe | Already known | Low | Already listed |
+| 5 | CP5-M2 | `memcpy(rkey, nullptr, 0)` for an empty HMAC key or HKDF salt | Confirmed, with a different reach or mechanism | Note | Confirmed; open |
+| 5 | CP5-M3 | `DeriveBip32Path` wraps an index of 2^31 or more; `VerifyStatementNative` accepts seeds of | Confirmed, with a different reach or mechanism | Note | Confirmed; open |
+| 5 | CP5-M4 | `MerkleTree::Root()` on an empty tree; `EvaluateOnCoset` drops high coefficients | Confirmed, with a different reach or mechanism | Note | Confirmed; open |
+| 5 | CP5-M5 | `ValidateUnifiedProofEnvelope` refuses Taproot proofs above 317,332 bytes; the tools' veri | Confirmed, with a different reach or mechanism | Note | Confirmed; open |
+| 5 | CP5-M6 | Hardening bundle (MoneyRange before cast, header size, secp context, degenerate challenges | Confirmed, with a different reach or mechanism | Note | Confirmed; open |

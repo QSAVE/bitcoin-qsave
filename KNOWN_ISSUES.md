@@ -64,6 +64,19 @@ be checked only while the recovery output is confirmed and unspent.
 to recovery.** Low. Each recovery output must hold at least 1 sat and may hold
 at most the value of its input. `recovery/redirect.cpp`.
 
+**A Taproot owner release by seed proof can carry no fee-only input.** High: a
+consensus outcome that differs from the draft. The Taproot proof's cost row
+equals the per-transaction ceiling, 100,000,000 units. A fee-only input adds its
+own factor's cost, and a release record above 3,200 bytes adds one unit for each
+byte, so either takes the release over the ceiling and it is refused with
+`qsave-consensus-cost-exceeded`. A BIP86 coin in recovery worth less than the
+release's fee, about 73,400 sat at 1 sat/vB, cannot leave by its owner's seed
+proof, and its owner cannot release it to a P2WSH destination with a witness
+script above about 3,100 bytes. The coin stays in recovery, and the pool route
+and the registered route stay open to it. Raising the ceiling waits on the
+one-proof rule for seed bundles. `profile.cpp`, `recovery/release.cpp`,
+`verify.cpp`.
+
 **A veto does not survive a reorganisation that mines the pending release at
 another height.** Medium. The vetoed output commits the height at which the
 pending output was mined. If a reorganisation mines the same release at another
@@ -310,8 +323,8 @@ for this repository until these are fixed.
 ## Further findings
 
 The outside review of 11 and 12 December 2026 also found Low and Note items in
-the RPCs, the test wallet, the contributed tools and vector files, and the
-drafts. Each is listed with its status in `doc/qsave/AUDITS.md`.
+the RPCs, the test wallet, the contributed tools and vector files, the
+cryptographic code and the drafts. Each is listed with its status in `doc/qsave/AUDITS.md`.
 
 ## Test wallet
 
