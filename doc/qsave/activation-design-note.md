@@ -6,9 +6,6 @@ This note describes how the QSAVE rule is switched on. The code in this tree
 is built to the recommendation in section 3. Every value left open is one
 value in the chain parameters, and section 9 lists them.
 
-Claim labels: `[read]` read in a file, `[ran]` run and the output seen,
-`[derived]` follows from things read or run.
-
 ## 1. The footing
 
 - The route is an emergency release. After an audit by an outside firm the
@@ -24,7 +21,7 @@ Claim labels: `[read]` read in a file, `[ran]` run and the output seen,
   already be cracked.
 - No height, date, threshold or pool is given. Each one is a parameter below.
 
-## 2. What exists today `[read]`
+## 2. What exists today
 
 - The two stage heights are fields of the chain parameters
   (`Consensus::Params::qsave_optional_spend_height`,
@@ -61,8 +58,8 @@ never starts the rule on that chain.
 
 | Element | Design | Value |
 |---|---|---|
-| Signalling | Version bits, BIP 9 state machine as Bitcoin Core already implements it. A node running the release sets the bit in the blocks it builds itself while the deployment is started or locked in (`VersionBitsCache::ComputeBlockVersion`). The rule `qsave` is optional for `getblocktemplate` clients, so a template served to pool software that does not name the rule keeps the bit (section 7). | Bit 27 `[read]`. Parameter. |
-| Signalling period | A fixed number of blocks. States change only on a period boundary. | Parameter. Mainnet's difficulty period is 2016 blocks and Core's deployments use it `[read]`. |
+| Signalling | Version bits, BIP 9 state machine as Bitcoin Core already implements it. A node running the release sets the bit in the blocks it builds itself while the deployment is started or locked in (`VersionBitsCache::ComputeBlockVersion`). The rule `qsave` is optional for `getblocktemplate` clients, so a template served to pool software that does not name the rule keeps the bit (section 7). | Bit 27. Parameter. |
+| Signalling period | A fixed number of blocks. States change only on a period boundary. | Parameter. Mainnet's difficulty period is 2016 blocks and Core's deployments use it. |
 | Threshold | Lock-in needs at least `threshold` signalling blocks inside one period. Startup refuses a threshold that is not more than half the period, because the rule needs a majority. | **Parameter. Not given. See 5.3 for what it trades.** |
 | Start | Signalling counts from the first period boundary whose median time is at or after `start`. | Parameter. |
 | Lock-in | The period after the one that met the threshold is locked in. Nothing is enforced during it. It is the notice period for nodes and wallets. | One period. |
@@ -73,7 +70,7 @@ never starts the rule on that chain.
 | Failure | The rule never starts on that chain under this profile, even if the bit is signalled later. A new release with new heights is a new profile with a new hash. | Recommended default. Switchable, see 4. |
 | Reorganization | The stage of a block is a function of that block's own ancestors and height. Nothing is stored. See 3.2. | — |
 
-The gate, for the block that follows `prev` at height `h` `[derived]`:
+The gate, for the block that follows `prev` at height `h`:
 
 ```
 if no profile is loaded:                 nothing applies
@@ -149,7 +146,7 @@ built.
 | **A. `SIGNALLED`** (recommended; built; default on the test network) | Section 3. | The rule starts only where a majority of blocks came from the release. Every enforcing node starts at the same height. Upgraded nodes are never led onto a minority chain by their own rule. | Miners holding more than `period − threshold` of a period's blocks can stop it. Signalling shows what software produced a block, and a pool can run the release and later stop. |
 | **B. `FLAG_HEIGHT`** (built; regtest default) | The rule starts at the published heights unconditionally. | Nobody can veto. Simplest to state. | If a majority of hash power is not enforcing at the height, upgraded nodes reject the most-work chain and split from the network at once (section 6). It does not meet "none enforces before the majority does". |
 | C. Signalled, with a flag height if signalling fails | A, then B at a later height. | Removes the veto while giving pools the first chance. | Has B's split risk at the later height. Needs a second pair of heights in the profile, and so a change to the profile encoding. **Not built.** |
-| D. Heights discovered from signalling | The rule starts a fixed number of blocks after lock-in, whenever that is. | No published dates. | The profile hash commits to the heights and recovery records carry the hash `[read]`, so the profile could not be published in advance. **Not built.** |
+| D. Heights discovered from signalling | The rule starts a fixed number of blocks after lock-in, whenever that is. | No published dates. | The profile hash commits to the heights and recovery records carry the hash, so the profile could not be published in advance. **Not built.** |
 
 ## 5. What each party sees
 
@@ -164,10 +161,10 @@ what the next block may not contain.
 ### 5.2 A node that has not upgraded
 
 - It accepts every block the enforcing miners produce. The rule only removes
-  transactions that were valid before, so this is a soft fork `[derived]`.
+  transactions that were valid before, so this is a soft fork.
 - It also accepts blocks that break the rule. After enforcement, an ordinary
   spend with no second factor is still a standard transaction to that node
-  and to a miner that has not upgraded `[derived]`. So, unlike SegWit or
+  and to a miner that has not upgraded. So, unlike SegWit or
   Taproot, a miner that has not upgraded does not need to be attacked to
   produce an invalid block: it will include ordinary payments and every such
   block is invalid to the enforcing majority.
@@ -178,10 +175,10 @@ what the next block may not contain.
   taken from it; its payments wait until its wallet is upgraded or it sends a
   redirection.
 - Bitcoin Core warns when an unknown version bit locks in and activates
-  (`VersionBitsCache::CheckUnknownActivations`) `[read]`. Operators of old
+  (`VersionBitsCache::CheckUnknownActivations`). Operators of old
   nodes get that warning during the lock-in period.
 
-A model of the third point `[ran]`. Assumptions: a share `q` of hash power
+A model of the third point. Assumptions: a share `q` of hash power
 does not enforce and every block it finds contains an ordinary spend; no
 propagation delay. The script that produced the table is outside this tree.
 Reorganizations seen by a node that has not upgraded, per 1,000 blocks:
@@ -250,7 +247,7 @@ that going back orphans their own blocks while the majority stays.
 
 - `getblocktemplate` treats `qsave` as an optional rule for the client
   (`src/deploymentinfo.cpp`, `gbt_optional_rule = true`;
-  `src/rpc/mining.cpp`) `[read]`. While signalling is open, a template
+  `src/rpc/mining.cpp`). While signalling is open, a template
   served to pool software that does not list `qsave` keeps the bit, so a pool
   signals by running the release. Once the deployment is active the same
   request is still served. The template contains valid transactions alone

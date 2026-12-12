@@ -5,8 +5,10 @@ testnet4 and the default signet the QSAVE deployment is set to never active,
 and the node refuses to start with any argument that would load a QSAVE
 profile. The rules run on regtest and on a development network.
 
-Review of this code so far is internal. An audit by an outside firm is still to
-come.
+This commit has had three rounds of review by AI models and one outside
+review, made on 11 and 12 December 2026 and checked against the code before
+publication. `doc/qsave/AUDITS.md` summarises every round. An audit by an
+outside firm is still to come.
 
 This file lists what is known to be wrong or unfinished at this commit. Each
 entry says what happens, how serious it is, and where the code is. Fee and
@@ -61,6 +63,13 @@ be checked only while the recovery output is confirmed and unspent.
 **A zero-value coin whose owner has no factor can be neither spent nor moved
 to recovery.** Low. Each recovery output must hold at least 1 sat and may hold
 at most the value of its input. `recovery/redirect.cpp`.
+
+**A veto does not survive a reorganisation that mines the pending release at
+another height.** Medium. The vetoed output commits the height at which the
+pending output was mined. If a reorganisation mines the same release at another
+height, the veto and any confirmation become invalid and must be signed again,
+classical and Profile S, before the delay ends; otherwise the release
+completes. `recovery/release.cpp` (`CheckPoolVeto`), `recovery/template.cpp`.
 
 **A veto fee can take all that a single claimant was to receive.** Low. The
 floor on the amount left after a veto covers destination lists and leaves a
@@ -143,24 +152,44 @@ mined, so the anchor index stores no tag. `registered/anchor_index.cpp`,
 `registered/spend_verifier.cpp`.
 
 **The multisignature signer walk runs front to back.** Low. The script
-interpreter walks the keys back to front. The two orders give different
-results only for a script that lists one key twice.
-`registered/multisig_factor.cpp`.
+interpreter walks the keys back to front. The two orders can attribute a
+signature to different keys, including two distinct keys chosen so that one
+signature verifies under both. No one gains a route by it, because the signer
+the code names must still supply their own Profile S signature.
+`registered/multisig_factor.cpp`, `recovery/pool.cpp`.
+
+**A registered bundle may mix registry entries.** High in a registry of several
+entries; every published registry has one. The drafts say one registry entry
+answers every claim of a transaction. The code picks the entry for each claim,
+so one bundle can mix entries, and a node built from the drafts would refuse a
+block that this node accepts. `registered/spend_verifier.cpp`,
+`registered/registry.h`.
+
+**Loading a registry on a pruned node needs a reindex.** Medium. The anchor
+index is rebuilt from block 1 up to the advance registration end height. A
+pruned node, or one missing any of those blocks, refuses to start with a
+registry until it runs with `-reindex`. `src/validation.cpp`,
+`registered/anchor_index.cpp`.
 
 ## Seed proof
 
-**A seed-proof bundle can carry two proofs.** Low. The conditional-spending
+**A seed-proof bundle can carry two proofs.** High: a consensus rule that differs
+from the draft. The conditional-spending
 draft says a bundle of a seed-derivation entry holds one claim, and that is the
 rule. The code holds each proof to one claim but lets a bundle carry two, for
 two inputs of the P2WPKH, P2PKH or P2SH-P2WPKH family: two such proofs cost
 exactly the per-transaction ceiling, and the byte limit applies to each proof.
-A node built from the draft would refuse a block that this node accepts. Found
-by reading the code; a test that shows it is still to write.
+A node built from the draft would refuse a block that this node accepts. Relay
+refuses such a pair once its proof payload passes 400,000 bytes, so the
+difference shows in blocks alone. Found by reading the code; a test that shows
+it is still to write.
 `src/consensus/qsave/profile.cpp`, `src/consensus/qsave/verify.cpp`,
 `src/consensus/qsave/carrier.cpp`.
 
 **Verifier memory.** Medium. Eight seed proofs verified on eight threads hold
-1,085,536 kB of transient memory. When a proof job ends with no verdict the
+1,085,536 kB of transient memory. The draft's block measurement of 10 December
+reports a lower peak for the whole node, 60 to 106 MB; the two are to be
+measured again on one build. When a proof job ends with no verdict the
 node runs it again and then stops; the block is not marked invalid and no peer is
 penalised. An exception in the verifier is treated as a refusal.
 `src/consensus/qsave/seedproof/`, `src/validation.cpp`.
@@ -189,6 +218,49 @@ With `-checkmempool`, which is on by default on regtest alone, the same child
 stops the node on an assertion. No consensus fault. `src/txmempool.cpp`
 (`RankQsavePair`, `check`), `src/node/miner.cpp`.
 
+**Someone who holds another key of the same script can keep a valid pair out of
+relay.** High where vetoes or multisignature spends must relay. A failure found
+after pairing is recorded against the proof transaction's wtxid, which then
+enters the recent-rejects filter. Re-signing the spend with another valid key
+keeps its txid, passes the script check and fails the QSAVE check; paired with
+the honest proof transaction it keeps that transaction out of relay until the
+next block, and the holder can repeat it each block. A miner that receives the
+pair directly still mines it. `src/validation.cpp` (`PackageQSAVEChecks`),
+`src/node/txdownloadman_impl.cpp`.
+
+**A pair is held to the maximum fee rate on the spend alone.** Medium.
+`submitpackage` and `testmempoolaccept` check `maxfeerate` against the spend,
+which carries the whole pair's fee on a small size. A seed-proof pair above
+about 19 to 23 sat/vB, or a registered pair above about 630, is refused unless
+`maxfeerate` is 0, which the test wallet passes. `src/rpc/mempool.cpp`,
+`src/validation.cpp`.
+
+**A full mempool evicts a pair with the child that paid for it.** Medium. The
+proof transaction is evicted as a chunk of its own at the pair's rate, and its
+spend and any child that paid to bump the pair go with it. A child cannot raise
+a pair's eviction rank. `src/txmempool.cpp`.
+
+**A second seed-proof spend of unconfirmed change is refused.** Medium. Two
+seed-proof pairs cannot share a cluster, so spending the change of a pending
+seed-proof spend with another seed proof is refused as `too-large-cluster` until
+the first confirms. `src/txmempool.cpp`, cluster limits.
+
+**A restart drops some transactions that depend on a pair.** Medium. A
+transaction that spends an output of a paired spend, and a pair whose fee comes
+from a fee delta on its proof transaction, are dropped when the node reloads
+its mempool. `src/node/mempool_persist.cpp`.
+
+**A node with `-datacarrier=0` relays no paired spend.** Medium. The proof
+transaction's `OP_RETURN` is refused before the QSAVE carrier rules run, and
+`-qsavecarrier=1` does not change that. `src/policy/policy.cpp`.
+
+**Refusing an all-zero proof costs about as much as verifying an honest one.**
+Medium. An all-zero proof passes every check before the final composition check
+and was refused in 31.5 to 33.3 ms, against 14.8 to 21.4 ms for an honest proof.
+The node refuses it while holding its main lock, and the sending peer is not
+penalised, as upstream penalises no peer for an invalid transaction.
+`src/consensus/qsave/seedproof/unified_stark_engine.cpp`, `src/validation.cpp`.
+
 **The mempool is re-checked in full on every tip change.** Low; a cost. The
 walk includes one SLH-DSA verification for each entry on the registered route.
 `RevalidateMempoolForQSAVE` in `src/validation.cpp`.
@@ -212,6 +284,34 @@ which has that route. They report a pay-to-anchor output as going to recovery
 alone, while consensus lets it be spent with no factor and refuses it as an
 input of a transfer to recovery. `src/rpc/qsave.cpp`,
 `src/wallet/qsave/enumerate.cpp`.
+
+**The signet miner cannot sign blocks after the mandatory height.** Medium on a
+development network with a keyed challenge. `walletprocesspsbt` refuses the
+BIP325 block-signing PSBT that `contrib/signet/miner` builds. `src/wallet/`,
+`src/rpc/`.
+
+**`createqsaverecovery` stops the node on a malformed txid.** Low. A txid that
+is not 32 bytes trips an assertion. The RPC runs on regtest alone and needs an
+authenticated caller. `src/rpc/qsave_recovery.cpp`.
+
+## Build and continuous integration
+
+**The code has been built and tested on macOS on Apple silicon alone.** Medium
+for anyone building elsewhere. Bitcoin Core's own CI, run once on this commit,
+failed on every other platform and in lint before any test ran. The causes
+found: `QSAVEProductionProfile` declared as `class` in one header and `struct`
+in others, an unneeded `default:` and three unused functions, each an error
+under `-Werror`; enumerators named `OPAQUE` and `OPTIONAL`, which clash with
+Windows macros; unguarded `__int128`; a link dependency from the consensus
+library up to the common library; missing includes; and twelve lint checks,
+among them circular includes and include guards. GitHub Actions is turned off
+for this repository until these are fixed.
+
+## Further findings
+
+The outside review of 11 and 12 December 2026 also found Low and Note items in
+the RPCs, the test wallet, the contributed tools and vector files, and the
+drafts. Each is listed with its status in `doc/qsave/AUDITS.md`.
 
 ## Test wallet
 
