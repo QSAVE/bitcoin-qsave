@@ -149,6 +149,16 @@ results only for a script that lists one key twice.
 
 ## Seed proof
 
+**A seed-proof bundle can carry two proofs.** Low. The conditional-spending
+draft says a bundle of a seed-derivation entry holds one claim, and that is the
+rule. The code holds each proof to one claim but lets a bundle carry two, for
+two inputs of the P2WPKH, P2PKH or P2SH-P2WPKH family: two such proofs cost
+exactly the per-transaction ceiling, and the byte limit applies to each proof.
+A node built from the draft would refuse a block that this node accepts. Found
+by reading the code; a test that shows it is still to write.
+`src/consensus/qsave/profile.cpp`, `src/consensus/qsave/verify.cpp`,
+`src/consensus/qsave/carrier.cpp`.
+
 **Verifier memory.** Medium. Eight seed proofs verified on eight threads hold
 1,085,536 kB of transient memory. When a proof job ends with no verdict the
 node runs it again and then stops; the block is not marked invalid and no peer is
