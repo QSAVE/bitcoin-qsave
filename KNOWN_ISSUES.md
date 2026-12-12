@@ -92,6 +92,15 @@ output it spends, the pending output included. A profile whose
 take-back. Every loadable profile sets 0. `recovery/release.cpp`,
 `src/consensus/qsave/profile.cpp`.
 
+**A stranger's coins can fill a pool's rate-limit window.** Low. A completion
+recognises a pending-release output by its script. Where the pool control sets
+a rate limit, anyone can pay their own coins to a script of the pending form,
+complete it after the level's delay with no signature, and have that value
+counted in the window. Genuine completions then wait for the window to clear.
+The stranger's coins go to the destination their own script commits; pool
+coins, payouts, vetoes and the owner's take-back are untouched. The default
+pool control sets the rate limit to 0. `recovery/release.cpp`.
+
 **Three kinds of witness-carried pool item have no size ceiling of their own.**
 Low. The 200,000-byte limit applies to two kinds of record; pool authorisation,
 removal and release-artifact items rely on the general transaction limits.
@@ -207,7 +216,8 @@ transfer that the node refused and sends it again unchanged on the next run.
 
 ## Tests still to run
 
-The four long seed-proof suites (`qsave_ckd_air_tests`,
-`qsave_leaf_binding_tests`, `qsave_seedproof_dishonest_tests`,
-`qsave_unified_seed_stark_tests`) have no finished run on a binary of this
-commit. A build with the wallet off and a build on Linux are also still to run.
+A build with the wallet off and a build on Linux are still to run. The four
+long seed-proof suites passed on a binary of this code on 11 December 2026:
+`qsave_ckd_air_tests` (33 cases), `qsave_leaf_binding_tests` (5),
+`qsave_seedproof_dishonest_tests` (50) and `qsave_unified_seed_stark_tests`
+(12).
