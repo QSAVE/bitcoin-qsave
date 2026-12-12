@@ -7,7 +7,7 @@
   Type: Specification
   Assigned: ?
   License: BSD-3-Clause
-  Version: 0.4.15
+  Version: 0.4.16
 </pre>
 
 ==Introduction==
@@ -549,6 +549,19 @@ The factor bundle travels in the witness of the proof transaction defined below.
 
 '''Test vectors for the message.''' The reference implementation holds 15 vectors with 16 messages for the paired-carrier message, and a generator that recomputes each message and hash with no code of the node. The node's code and the generator agree on every message and hash, and two vectors carry a full SLH-DSA-SHA2-128s signature of 7,856 bytes that the generator's own FIPS 205 verifier accepts. This document lists what the message binds and does not yet state its bytes: the tag <code>QSAVE/v1/spend</code>, the six inner tagged hashes, the order and the field widths are in the reference code and in the header of the generator. Stating that layout here is an open item.
 
+'''What the registered signing key signs.''' The SLH-DSA key of the registered route does not sign the 32-byte message directly. It signs, with the pure interface of FIPS 205 (Algorithm 24, <code>slh_sign</code>) and the registry entry's context string, the 32-byte authorization message
+
+  authorization_message = TH("QD4/v1/authorization", cbor)
+
+where <code>TH(tag, x) = SHA256(SHA256(tag) || SHA256(tag) || x)</code>, the tag in UTF-8, and <code>cbor</code> is the deterministic CBOR encoding (RFC 8949, core deterministic: shortest heads, keys in ascending order) of a map with three entries: key 0, the entry's factor identifier as a byte string; key 1, the entry's factor version as an unsigned integer; key 2, the 32-byte message of the input as a byte string. The registry is an operator file. The entry used by the reference implementation's tests and vectors has the factor identifier <code>QD4-SIG-SLHDSA-v1</code> (17 bytes), factor version 1 and an empty context, and uses SLH-DSA-SHA2-128s. With that entry the CBOR is 54 bytes:
+
+  a3 00 51 <17-byte factor identifier> 01 01 02 58 20 <32-byte message>
+
+The registry entry's message layout, <code>QD4_AUTHORIZATION</code>, selects this wrapper; it is the only layout defined. A multisignature input has one such signature from each signer the script used, each over its own entry's wrapper of the same input message.
+
+'''Worked vector.''' In the reference implementation's file <code>src/test/data/qsave_pair_message_vectors.json</code>, the vector <code>p2wpkh</code> gives the input message <code>1d398214187da1658c38bf1cb6617c7df6f019c290d1f6ac4e72b868ca2b076f</code>, the CBOR <code>a300515144342d5349472d534c484453412d763101010258201d398214187da1658c38bf1cb6617c7df6f019c290d1f6ac4e72b868ca2b076f</code> and the authorization message <code>dce11462ca2beb250621001d56989b9048ed2f9900840c7b6eea415d5d5b0554</code>, with the SLH-DSA-SHA2-128s key seeds, public key and 7,856-byte signature over it. The vector <code>owner_release</code> gives the same for an owner's release from protective recovery.
+
+
 The binding does not cover the witness of the spend, and the message does not state the executed path. A P2WPKH, P2PKH or P2SH-P2WPKH input has one path. For a registered P2TR input the factor authorizes the exact transaction, and a node places no constraint on which Taproot path the input executes: the key path and every script path stay valid as the first factor, as they were before activation (ruling of 9 December 2026). A rule that a registered P2TR input be a key-path spend was rejected, because it breaks backward compatibility. The ruling was confirmed on 10 December 2026. The registry proposal states, under "Executed path of a P2TR input", what follows for an output whose internal key is shared among several parties.
 
 ====Witness carrier: the paired proof transaction====
@@ -1014,6 +1027,8 @@ Destination-restricted safeguarding that preserves a later claims process rather
 Rendering a coin permanently unspendable. The output may remain on the chain even though effective spendable supply falls. '''This suite performs no burn.'''
 
 ==Changelog==
+
+* '''0.4.16''' (2026-12-12): The bytes the registered signing key signs are stated: the tagged hash <code>QD4/v1/authorization</code> of a deterministic CBOR map of the factor identifier, the factor version and the input's message, under the pure interface of FIPS 205 with the entry's context, with a worked vector from the reference implementation (third audit, FB-02). No rule, number, byte value or reason string changes; the text now states what the reference implementation does.
 
 * '''0.4.15''' (2026-12-11): Public form. References that a reader outside the project cannot open are removed: the reference implementation is named one way, with its repository, branch and commit stated once, and statements about it are in the present tense. Limits that were stated as one author's own work now read as not independently reviewed. No rule, number, byte value or reason string changes.
 * '''0.4.14''' (2026-12-11): '''Text checked against the reference implementation.''' "Transaction state model" states the pay-to-anchor input beside the two classes, in place of the sentence that there were no other classes and no exceptions; the script is given by its four bytes, <code>51 02 4e 73</code>. "Recovery fee rule" states which weight each limit uses: the redirection transaction alone, and a release, a veto or a confirmation with its proof transaction. "Shape of a protective redirection" states the place of a fee-only input by the first-satoshi inequality, and the sentence that let it stand at any position is removed. Note 2 of the coverage table names the two limits that remain in the reference implementation.
