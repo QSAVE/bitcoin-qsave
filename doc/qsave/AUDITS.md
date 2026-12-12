@@ -11,7 +11,7 @@ security firm; that audit is still to come.
 | 1 | 9 December 2026 | Four AI models, under one brief | `38bb67b4fd` on the development branch, before this release copy | 56 after merging: Critical 3, High 18, Medium 29, Low 6. 21 were fixed before the release copy was made; the rest were found not to be node defects, were closed in the drafts, or are carried into `KNOWN_ISSUES.md` |
 | 2 | 10 and 11 December 2026 | Two AI models, with an independent check of each finding | The release commit | 22: Critical 2, High 3, Medium 8, Low 9. Those that are open are in `KNOWN_ISSUES.md` |
 | 3 | 11 and 12 December 2026 | Two AI models, on cryptography and gaps | `d1f3c4e02a` | No way found to forge an SLH-DSA signature or a seed proof, to learn a seed from a proof, or to replay a signed message in another role. 16 findings, Medium 4, Low 11, Note 1, mostly about what the drafts state; the drafts were corrected for the bytes each key signs, the adversary of each security figure and the wallets the seed proof covers |
-| Outside review | 11 and 12 December 2026 | Will [TBD: name as he wishes to be credited], by his account with three independent scanners and a referee | `d1f3c4e02a` | 114 items, each checked against the code before publication. See below |
+| Outside review | 11 and 12 December 2026 | Will Reid, by his account with three independent scanners and a referee | `d1f3c4e02a` | 114 items, each checked against the code before publication. See below |
 
 The AI rounds were run by the project. Their reviewers read the code and ran
 tests against it; every serious finding was re-run by a separate checker.
